@@ -20,7 +20,7 @@ const noTxt = async () => { throw Object.assign(new Error(), { code: 'ENODATA' }
 const fakeNet = (ports, resolveTxt = noTxt) => createNet({ allowPrivate: true, resolve: async () => ['127.0.0.1'], resolveTxt, ports, timeout: 3000 });
 const stop = (t, ...ss) => t.after(() => ss.forEach((s) => { s.closeAllConnections?.(); s.close(); }));
 
-async function start(t) {
+async function start(t, options = { guard: true }) {
   let token = '';
   const target = http.createServer((req, res) => {
     if (req.url === '/.well-known/siteguard-verify.txt') return res.end(token);
@@ -31,7 +31,7 @@ async function start(t) {
   const http1 = await listen(target);
   const db = openDb(':memory:'), srv = http.createServer(), port = await listen(srv), base = `http://127.0.0.1:${port}`;
   const ports = { http: http1, https: 1 };
-  srv.on('request', createApp({ db, publicUrl: base, net: fakeNet(ports) }));
+  srv.on('request', createApp({ db, publicUrl: base, net: fakeNet(ports), ...options }));
   stop(t, target, srv);
   const client = () => {
     let cookie = '';
@@ -136,4 +136,19 @@ test('範囲外のホストへの転送は追わない', async (t) => {
   const n = createNet({ allowPrivate: true, resolve: async (h) => { hosts.push(h); return ['127.0.0.1']; }, resolveTxt: noTxt, ports: { http: port, https: 1 } });
   const r = await scan(n, HOST);
   assert.ok(r.findings.some((f) => f.id === 'external')); assert.deepEqual([...new Set(hosts)], [HOST]);
+});
+
+test('防御機能が無効なら、画面にもAPIにも出ない', async (t) => {
+  const s = await start(t, {}), a = await s.register('a@siteguard.dev'), { loc } = await a('/sites', { host: HOST });
+  for (const p of ['/downloads/siteguard.cjs', `${loc}/guard`]) assert.equal((await a(p)).status, 404);
+  for (const p of ['/api/guard/sync', `${loc}/guard/key`, `${loc}/guard/config`]) assert.equal((await a(p, { x: 1 })).status, 404);
+  for (const p of ['/sites', loc]) assert.doesNotMatch((await a(p)).text, /防御|guard"/);
+  assert.doesNotMatch((await s.client()('/')).text, /防御/);
+});
+test('招待コードがなければ登録できない', async (t) => {
+  const s = await start(t, { inviteCode: 'himitsu' }), c = s.client(), f = { email: 'a@siteguard.dev', password: 'correct horse battery', agree: 'yes' };
+  assert.match((await c('/register')).text, /name="invite"/);
+  assert.equal((await c('/register', f)).status, 403); assert.equal((await c('/register', { ...f, invite: 'x' })).status, 403);
+  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM users').get().n, 0);
+  assert.equal((await c('/register', { ...f, invite: ' himitsu ' })).loc, '/sites');
 });

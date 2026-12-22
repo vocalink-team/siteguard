@@ -20,18 +20,19 @@ function layout(title, body, user) {
 const alert = (m) => m && html`<p class="alert" role="alert">${m}</p>`;
 export const message = (t, m, user) => layout(t, html`<h1>${t}</h1><p>${m}</p><p><a href="/">トップへ戻る</a></p>`, user);
 
-export const landing = () => layout('サイトの診断と防御', html`<section class="hero"><h1>サイトの弱点を見つけて、攻撃を止める。</h1>
-<p>ドメインを登録すると、危険な設定や公開されたままの機密ファイルを調べ、直し方と一緒に報告します。防御プログラムを設置すれば、不正なリクエストの遮断と記録もできます。</p>
+export const landing = (guard) => layout('サイトの診断', html`<section class="hero"><h1>サイトの弱点を、攻撃される前に見つける。</h1>
+<p>ドメインを登録すると、危険な設定や公開されたままの機密ファイルを調べ、直し方と一緒に報告します。</p>
 <p><a class="button" href="/register">サイトを登録する</a></p></section>
 <dl class="facts"><div><dt>診断</dt><dd>HTTPS、セキュリティヘッダー、Cookie、公開ファイル、外部スクリプト、メールの成りすまし対策を調べます。攻撃用のデータは送りません。</dd></div>
-<div><dt>防御</dt><dd>SQLインジェクションやXSS、ログインの総当たり、過剰アクセスを検知します。最初は記録だけを行い、確認してから遮断に切り替えられます。</dd></div>
+${guard && html`<div><dt>防御</dt><dd>SQLインジェクションやXSS、ログインの総当たり、過剰アクセスを検知します。最初は記録だけを行い、確認してから遮断に切り替えられます。</dd></div>`}
 <div><dt>所有確認</dt><dd>診断できるのは、管理者であることを確認できたサイトだけです。</dd></div></dl>`);
 
-export const authForm = (kind, { email = '', error } = {}) => {
+export const authForm = (kind, { email = '', error, invite } = {}) => {
   const reg = kind === 'register', t = reg ? '新規登録' : 'ログイン';
   return layout(t, html`<div class="narrow"><h1>${t}</h1>${alert(error)}<form method="post" action="/${kind}" class="stack">
 <label>メールアドレス<input type="email" name="email" value="${email}" required autocomplete="username" maxlength="254"></label>
 <label>パスワード${reg && html`<small>12文字以上</small>`}<input type="password" name="password" required ${reg && html`minlength="12"`} maxlength="200" autocomplete="${reg ? 'new-password' : 'current-password'}"></label>
+${reg && invite && html`<label>招待コード<input name="invite" required maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}
 ${reg && html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>`}
 <button class="button">${reg ? '登録する' : 'ログインする'}</button></form>
 <p>${reg ? html`登録済みの方は<a href="/login">ログイン</a>` : html`はじめての方は<a href="/register">新規登録</a>`}</p></div>`);
@@ -43,10 +44,10 @@ const pill = ([c, t]) => html`<span class="pill ${c}">${t}</span>`;
 
 export const sites = (user, list, { error, value = '' } = {}) => layout('サイト一覧', html`<h1>サイト一覧</h1>${alert(error)}
 <form method="post" action="/sites" class="inline"><label>追加するサイト<input name="host" value="${value}" placeholder="www.your-site.jp" required maxlength="300" autocapitalize="none" spellcheck="false"></label><button class="button">追加する</button></form>
-${list.length ? html`<ul class="rows">${list.map((s) => html`<li>${gradeMark(s.scan)}<div class="grow"><a class="host" href="/sites/${s.id}">${s.host}</a><span class="muted">${!s.verified_at ? '所有確認が必要です' : s.scan ? html`最新の診断: ${when(s.scan.created_at)} ${STATUS[s.scan.status]}` : 'まだ診断していません'}</span></div><a class="side" href="/sites/${s.id}/guard">防御 ${pill(guardState(s))}</a></li>`)}</ul>`
+${list.length ? html`<ul class="rows">${list.map((s) => html`<li>${gradeMark(s.scan)}<div class="grow"><a class="host" href="/sites/${s.id}">${s.host}</a><span class="muted">${!s.verified_at ? '所有確認が必要です' : s.scan ? html`最新の診断: ${when(s.scan.created_at)} ${STATUS[s.scan.status]}` : 'まだ診断していません'}</span></div>${s.guard && html`<a class="side" href="/sites/${s.id}/guard">防御 ${pill(guardState(s))}</a>`}</li>`)}</ul>`
     : html`<p class="empty">まだサイトがありません。上の欄にドメイン名を入力して追加してください。</p>`}`, user);
 
-const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">サイト一覧</a></p><h1 class="host">${s.host}</h1><nav class="tabs"><a href="/sites/${s.id}" ${tab === 'scan' && html`aria-current="page"`}>診断</a><a href="/sites/${s.id}/guard" ${tab === 'guard' && html`aria-current="page"`}>防御</a></nav>`;
+const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">サイト一覧</a></p><h1 class="host">${s.host}</h1>${s.guard && html`<nav class="tabs"><a href="/sites/${s.id}" ${tab === 'scan' && html`aria-current="page"`}>診断</a><a href="/sites/${s.id}/guard" ${tab === 'guard' && html`aria-current="page"`}>防御</a></nav>`}`;
 
 export const site = (user, s, scans, { error } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
 ${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="actionbar"><p>診断には数十秒かかることがあります。サイトの内容は変更しません。</p><button class="button">診断を始める</button></form>
@@ -55,7 +56,7 @@ ${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="
 <div class="options"><section><h3>DNSに追加する</h3><dl><dt>種類</dt><dd><code>TXT</code></dd><dt>名前</dt><dd><code>${TXT_PREFIX}${s.host}</code></dd><dt>値</dt><dd><code>${s.token}</code></dd></dl></section>
 <section><h3>ファイルを置く</h3><dl><dt>場所</dt><dd><code>${FILE_PATH}</code></dd><dt>内容</dt><dd><code>${s.token}</code></dd></dl></section></div>
 <form method="post" action="/sites/${s.id}/verify"><button class="button">設定したので確認する</button></form>`}
-<details class="danger"><summary>サイトを削除する</summary><p>診断結果と防御の記録もすべて消え、元に戻せません。</p><form method="post" action="/sites/${s.id}/delete"><button class="button red">${s.host} を削除する</button></form></details>`, user);
+<details class="danger"><summary>サイトを削除する</summary><p>診断結果もすべて消え、元に戻せません。</p><form method="post" action="/sites/${s.id}/delete"><button class="button red">${s.host} を削除する</button></form></details>`, user);
 
 export const scanResult = (user, s, c) => {
   if (c.status !== 'done') return layout('診断', html`${siteHead(s, 'scan')}${c.status === 'failed' ? alert(`診断できませんでした。${c.error}`) : html`<p class="empty" role="status">${STATUS[c.status]}です。終わると結果が自動で表示されます。</p>`}`, user);

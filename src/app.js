@@ -12,7 +12,7 @@ export const LIMITS = { sites: 10, scansPerDay: 20, eventsPerSite: 5000, concurr
 export const GUARD_DEFAULTS = { mode: 'monitor', rateLimit: 300, loginLimit: 10, loginPaths: ['/login', '/signin', '/wp-login.php'], blockedIps: [] };
 const RULES = ['sqli', 'xss', 'traversal', 'command', 'jndi', 'probe', 'scanner', 'rate', 'login', 'blocklist', 'ban'];
 
-export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost }) {
+export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '' }) {
   const app = express(), secure = publicUrl.startsWith('https:'), origin = new URL(publicUrl).origin;
   const COOKIE = secure ? '__Host-sg' : 'sg';
   app.disable('x-powered-by');
@@ -27,6 +27,8 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     next();
   });
   app.use(express.static(file('../public'), { index: false }));
+  // 防御機能は準備中。guardが無効な間は、関係する画面もAPIも存在しないものとして扱う
+  if (!guard) app.use(['/downloads', '/api/guard', '/sites/:id/guard'], (req, res) => res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。')));
   app.get('/downloads/siteguard.cjs', (req, res) => res.download(file('../guard/siteguard.cjs')));
   app.get('/healthz', (req, res) => res.send('ok'));
 
@@ -69,9 +71,9 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   const setCookie = (res, t) => res.cookie(COOKIE, t, { httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: 7 * 864e5 });
   const field = (req, n) => (typeof req.body?.[n] === 'string' ? req.body[n] : '');
 
-  app.get('/', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.landing())));
+  app.get('/', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.landing(guard))));
   app.get('/login', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('login'))));
-  app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('register'))));
+  app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('register', { invite: Boolean(inviteCode) }))));
 
   const loginIp = new Limiter(30, 15 * 60e3), loginAccount = new Limiter(10, 15 * 60e3), registerIp = new Limiter(10, 3600e3);
   app.post('/login', async (req, res) => {
@@ -83,8 +85,9 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   });
   app.post('/register', async (req, res) => {
     const email = field(req, 'email').trim().toLowerCase(), pw = field(req, 'password');
-    const fail = (c, error) => res.status(c).send(v.authForm('register', { email, error }));
+    const fail = (c, error) => res.status(c).send(v.authForm('register', { email, error, invite: Boolean(inviteCode) }));
     if (!registerIp.take(req.ip)) return fail(429, '登録の試行回数が多すぎます。1時間ほど待ってからお試しください。');
+    if (inviteCode && sha256(field(req, 'invite').trim()) !== sha256(inviteCode)) return fail(403, '招待コードが違います。');
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, 'メールアドレスの形式を確認してください。');
     if (pw.length < 12 || pw.length > 200) return fail(400, 'パスワードは12文字以上200文字以内にしてください。');
     if (field(req, 'agree') !== 'yes') return fail(400, '管理権限のあるサイトだけを登録することに同意してください。');
@@ -97,7 +100,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
 
   app.use('/sites', (req, res, next) => (req.user ? next() : res.redirect(303, '/login')));
   const lastScan = db.prepare('SELECT * FROM scans WHERE site_id = ? ORDER BY id DESC LIMIT 1');
-  const siteList = (req, extra) => v.sites(req.user, db.prepare('SELECT * FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id).map((s) => ({ ...s, scan: lastScan.get(s.id), config: guardConfig(s) })), extra);
+  const siteList = (req, extra) => v.sites(req.user, db.prepare('SELECT * FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id).map((s) => ({ ...s, guard, scan: lastScan.get(s.id), config: guardConfig(s) })), extra);
   app.get('/sites', (req, res) => res.send(siteList(req)));
   app.post('/sites', (req, res) => {
     const value = field(req, 'host'), host = normalize(value), fail = (error) => res.status(400).send(siteList(req, { error, value: value.slice(0, 300) }));
@@ -111,6 +114,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   app.param('site', (req, res, next, id) => {
     // 他人のサイトは、存在するかどうかも含めて見せない
     req.site = req.user && /^\d{1,12}$/.test(id) && db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').get(Number(id), req.user.id);
+    if (req.site) req.site.guard = guard;
     return req.site ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user));
   });
 
@@ -171,7 +175,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   // ---- 防御 ----
   const guardPage = (req, extra = {}) => {
     const site = db.prepare('SELECT * FROM sites WHERE id = ?').get(req.site.id), since = Date.now() - 864e5;
-    return v.guard(req.user, site, {
+    return v.guard(req.user, { ...site, guard }, {
       config: guardConfig(site), publicUrl: origin,
       events: db.prepare('SELECT * FROM events WHERE site_id = ? ORDER BY at DESC, id DESC LIMIT 50').all(site.id),
       counts: db.prepare('SELECT rule, COUNT(*) n FROM events WHERE site_id = ? AND at > ? GROUP BY rule ORDER BY n DESC').all(site.id, since), ...extra,

@@ -1,6 +1,6 @@
 # SiteGuard
 
-サイトの診断と攻撃の防御を行うWebサービスです。Node.js 22.13以降で動きます。
+サイトの弱点を診断するWebサービスです。攻撃を防ぐ機能は準備中で、初期設定では無効です。Node.js 22.13以降で動きます。
 
 ## 動かす
 
@@ -22,9 +22,32 @@ npm start
 | `NODE_ENV` | 本番では `production` | なし |
 | `PORT` / `HOST` | 待ち受け先 | `3000` / `127.0.0.1` |
 | `TRUST_PROXY` | 手前にあるプロキシの台数 | `0` |
+| `INVITE_CODE` | 新規登録に必要な招待コード。本番では必須 | なし |
+| `OPEN_REGISTRATION` | `yes` で誰でも登録可能にする | なし |
+| `GUARD_ENABLED` | `yes` で防御機能(準備中)を有効にする | なし |
 | `DB_PATH` | データベースの場所 | `data/siteguard.db` |
 
-本番ではHTTPSを受けるプロキシの後ろに置きます。データベースと実行待ちの管理は1プロセス前提です。
+## サーバーで公開する
+
+DockerとDocker Composeが使えるサーバー、独自ドメイン、外部から届く80番と443番ポートが必要です。ドメインのAレコードをサーバーのIPアドレスに向けてから、次を実行します。HTTPSの証明書は自動で取得・更新されます。
+
+```bash
+cp .env.example .env
+```
+
+`.env` にドメインと招待コードを書き込みます。
+
+```bash
+docker compose up -d --build
+```
+
+更新するとき:
+
+```bash
+git pull && docker compose up -d --build
+```
+
+データは `siteguard-data` ボリュームに残ります。データベースと実行待ちの管理は1プロセス前提です。
 
 ## 構成
 
