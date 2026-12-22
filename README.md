@@ -47,7 +47,19 @@ docker compose up -d --build
 git pull && docker compose up -d --build
 ```
 
-データは `siteguard-data` ボリュームに残ります。データベースと実行待ちの管理は1プロセス前提です。
+データは `siteguard-data` ボリュームに残ります。
+
+### Dockerを使えない場合(PCSなど)
+
+Node.js 22.13以降の環境に全ファイルを置き、`npm install` の後、起動ファイルに `index.js` を指定します。`.env` がなければ、サーバーが条件を満たすかを調べる確認ページが開きます。条件を満たしたら `.env` を作って再起動します。
+
+```
+PUBLIC_URL=https://公開するドメイン
+INVITE_CODE=推測されにくい合言葉
+TRUST_PROXY=確認ページに出た数
+```
+
+HTTPSを使えない環境では起動しません。データベースと実行待ちの管理は1プロセス前提です。
 
 ## 構成
 
