@@ -1,0 +1,95 @@
+import { FILE_PATH, TXT_PREFIX } from './verify.js';
+
+class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const render = (x) => (x instanceof Raw ? x.s : Array.isArray(x) ? x.map(render).join('') : x === null || x === undefined || x === false ? '' : esc(x));
+/** 埋め込む値はすべて自動でエスケープされる */
+const html = (parts, ...vals) => new Raw(parts.reduce((o, p, i) => o + render(vals[i - 1]) + p));
+
+const when = (t) => new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(t);
+const SEV = { critical: '緊急', high: '高', medium: '中', low: '低', info: '参考' };
+const RULE = { sqli: 'SQLインジェクション', xss: 'XSS', traversal: 'ファイルの不正参照', command: 'コマンド実行', jndi: 'JNDI攻撃(Log4Shell)', probe: '機密ファイルの探索', scanner: '攻撃ツール', rate: '過剰アクセス', login: 'ログイン総当たり', blocklist: '遮断リスト', ban: '一時的な全遮断' };
+const STATUS = { queued: '順番待ち', running: '診断中', done: '完了', failed: '失敗' };
+
+function layout(title, body, user) {
+  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css"></head>
+<body><header class="top"><a class="brand" href="/">SiteGuard</a>${user
+    ? html`<nav><a href="/sites">サイト一覧</a><span class="email">${user.email}</span><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
+    : html`<nav><a href="/login">ログイン</a><a href="/register">新規登録</a></nav>`}</header><main>${body}</main></body></html>`.toString();
+}
+const alert = (m) => m && html`<p class="alert" role="alert">${m}</p>`;
+export const message = (t, m, user) => layout(t, html`<h1>${t}</h1><p>${m}</p><p><a href="/">トップへ戻る</a></p>`, user);
+
+export const landing = () => layout('サイトの診断と防御', html`<section class="hero"><h1>サイトの弱点を見つけて、攻撃を止める。</h1>
+<p>ドメインを登録すると、危険な設定や公開されたままの機密ファイルを調べ、直し方と一緒に報告します。防御プログラムを設置すれば、不正なリクエストの遮断と記録もできます。</p>
+<p><a class="button" href="/register">サイトを登録する</a></p></section>
+<dl class="facts"><div><dt>診断</dt><dd>HTTPS、セキュリティヘッダー、Cookie、公開ファイル、外部スクリプト、メールの成りすまし対策を調べます。攻撃用のデータは送りません。</dd></div>
+<div><dt>防御</dt><dd>SQLインジェクションやXSS、ログインの総当たり、過剰アクセスを検知します。最初は記録だけを行い、確認してから遮断に切り替えられます。</dd></div>
+<div><dt>所有確認</dt><dd>診断できるのは、管理者であることを確認できたサイトだけです。</dd></div></dl>`);
+
+export const authForm = (kind, { email = '', error } = {}) => {
+  const reg = kind === 'register', t = reg ? '新規登録' : 'ログイン';
+  return layout(t, html`<div class="narrow"><h1>${t}</h1>${alert(error)}<form method="post" action="/${kind}" class="stack">
+<label>メールアドレス<input type="email" name="email" value="${email}" required autocomplete="username" maxlength="254"></label>
+<label>パスワード${reg && html`<small>12文字以上</small>`}<input type="password" name="password" required ${reg && html`minlength="12"`} maxlength="200" autocomplete="${reg ? 'new-password' : 'current-password'}"></label>
+${reg && html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>`}
+<button class="button">${reg ? '登録する' : 'ログインする'}</button></form>
+<p>${reg ? html`登録済みの方は<a href="/login">ログイン</a>` : html`はじめての方は<a href="/register">新規登録</a>`}</p></div>`);
+};
+
+const gradeMark = (s) => (s?.status === 'done' ? html`<span class="grade g${s.grade}">${s.grade}</span>` : html`<span class="grade none">–</span>`);
+const guardState = (s) => (!s.guard_seen_at ? ['off', '未設置'] : Date.now() - s.guard_seen_at > 5 * 60e3 ? ['warn', '通信なし'] : s.config?.mode === 'block' ? ['ok', '遮断中'] : ['mon', '記録のみ']);
+const pill = ([c, t]) => html`<span class="pill ${c}">${t}</span>`;
+
+export const sites = (user, list, { error, value = '' } = {}) => layout('サイト一覧', html`<h1>サイト一覧</h1>${alert(error)}
+<form method="post" action="/sites" class="inline"><label>追加するサイト<input name="host" value="${value}" placeholder="www.your-site.jp" required maxlength="300" autocapitalize="none" spellcheck="false"></label><button class="button">追加する</button></form>
+${list.length ? html`<ul class="rows">${list.map((s) => html`<li>${gradeMark(s.scan)}<div class="grow"><a class="host" href="/sites/${s.id}">${s.host}</a><span class="muted">${!s.verified_at ? '所有確認が必要です' : s.scan ? html`最新の診断: ${when(s.scan.created_at)} ${STATUS[s.scan.status]}` : 'まだ診断していません'}</span></div><a class="side" href="/sites/${s.id}/guard">防御 ${pill(guardState(s))}</a></li>`)}</ul>`
+    : html`<p class="empty">まだサイトがありません。上の欄にドメイン名を入力して追加してください。</p>`}`, user);
+
+const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">サイト一覧</a></p><h1 class="host">${s.host}</h1><nav class="tabs"><a href="/sites/${s.id}" ${tab === 'scan' && html`aria-current="page"`}>診断</a><a href="/sites/${s.id}/guard" ${tab === 'guard' && html`aria-current="page"`}>防御</a></nav>`;
+
+export const site = (user, s, scans, { error } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
+${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="actionbar"><p>診断には数十秒かかることがあります。サイトの内容は変更しません。</p><button class="button">診断を始める</button></form>
+<h2>診断の履歴</h2>${scans.length ? html`<ul class="rows">${scans.map((c) => html`<li>${gradeMark(c)}<div class="grow"><a href="/sites/${s.id}/scans/${c.id}">${when(c.created_at)} の診断</a><span class="muted">${c.status === 'done' ? `${c.score}点、改善点${JSON.parse(c.findings).filter((f) => f.severity !== 'info').length}件` : STATUS[c.status]}</span></div></li>`)}</ul>` : html`<p class="empty">まだ診断していません。</p>`}`
+    : html`<h2>所有確認</h2><p>このサイトの管理者であることを確認します。次のどちらか一方を設定してください。確認後も診断のたびに調べるので、設定は残しておいてください。</p>
+<div class="options"><section><h3>DNSに追加する</h3><dl><dt>種類</dt><dd><code>TXT</code></dd><dt>名前</dt><dd><code>${TXT_PREFIX}${s.host}</code></dd><dt>値</dt><dd><code>${s.token}</code></dd></dl></section>
+<section><h3>ファイルを置く</h3><dl><dt>場所</dt><dd><code>${FILE_PATH}</code></dd><dt>内容</dt><dd><code>${s.token}</code></dd></dl></section></div>
+<form method="post" action="/sites/${s.id}/verify"><button class="button">設定したので確認する</button></form>`}
+<details class="danger"><summary>サイトを削除する</summary><p>診断結果と防御の記録もすべて消え、元に戻せません。</p><form method="post" action="/sites/${s.id}/delete"><button class="button red">${s.host} を削除する</button></form></details>`, user);
+
+export const scanResult = (user, s, c) => {
+  if (c.status !== 'done') return layout('診断', html`${siteHead(s, 'scan')}${c.status === 'failed' ? alert(`診断できませんでした。${c.error}`) : html`<p class="empty" role="status">${STATUS[c.status]}です。終わると結果が自動で表示されます。</p>`}`, user);
+  const fs = JSON.parse(c.findings), n = (k) => fs.filter((f) => f.severity === k).length;
+  return layout('診断結果', html`${siteHead(s, 'scan')}<section class="summary"><span class="grade big g${c.grade}">${c.grade}</span><div><p class="score">${c.score}<small> / 100点</small></p><p class="muted">${when(c.created_at)} の診断</p></div>
+<ul class="counts">${Object.keys(SEV).map((k) => html`<li class="s-${k}"><b>${n(k)}</b>${SEV[k]}</li>`)}</ul></section>
+${fs.length ? html`<h2>見つかった項目</h2>${fs.map((f, i) => html`<details class="finding s-${f.severity}" ${(i < 3 || f.severity === 'critical') && html`open`}><summary><span class="sev">${SEV[f.severity]}</span>${f.title}</summary><p>${f.detail}</p>${f.evidence && html`<h4>確認した内容</h4><pre>${f.evidence}</pre>`}<h4>直し方</h4><p class="pre">${f.fix}</p></details>`)}` : html`<p class="empty">検査した範囲では、問題は見つかりませんでした。</p>`}
+<p class="muted note">この診断は外から見える設定を調べるものです。アプリ固有の欠陥(権限の確認漏れなど)がないことを保証するものではありません。</p>`, user);
+};
+
+export const guard = (user, s, { config: c, events, counts, key, error, publicUrl }) => {
+  const max = Math.max(1, ...counts.map((x) => x.n));
+  return layout('防御', html`${siteHead(s, 'guard')}${alert(error)}
+<p class="state">現在の状態: ${pill(guardState({ ...s, config: c }))}${s.guard_seen_at && html`<span class="muted">最終通信 ${when(s.guard_seen_at)}</span>`}</p>
+${key && html`<section class="key"><h2>接続キー</h2><p>この画面を離れると二度と表示できません。サーバーの環境変数 <code>SITEGUARD_KEY</code> に設定してください。</p><pre>${key}</pre></section>`}
+<h2>24時間の検知</h2>${counts.length ? html`<table class="bars"><tbody>${counts.map((x) => html`<tr><th scope="row">${RULE[x.rule]}</th><td><meter min="0" max="${max}" value="${x.n}"></meter></td><td class="num">${x.n}件</td></tr>`)}</tbody></table>` : html`<p class="empty">検知した攻撃はありません。</p>`}
+${events.length > 0 && html`<h2>最近の記録</h2><div class="scroll"><table><thead><tr><th>日時</th><th>種類</th><th>対応</th><th>送信元</th><th>対象</th><th>問い合わせ番号</th></tr></thead><tbody>${events.map((e) => html`<tr><td class="nw">${when(e.at)}</td><td class="nw">${RULE[e.rule]}</td><td class="nw">${e.action === 'block' ? '遮断' : '記録'}</td><td><code>${e.ip}</code></td><td><code>${e.method} ${e.path}</code>${e.location && html`<br><small>${e.location}</small>`}</td><td><code>${e.ref}</code></td></tr>`)}</tbody></table></div>`}
+<h2>設定</h2><form method="post" action="/sites/${s.id}/guard/config" class="stack">
+<fieldset><legend>動作</legend><label class="check"><input type="radio" name="mode" value="monitor" ${c.mode !== 'block' && html`checked`}><span>記録のみ<small>通常の利用者を誤って検知しないか、まずこちらで数日確認します</small></span></label><label class="check"><input type="radio" name="mode" value="block" ${c.mode === 'block' && html`checked`}><span>遮断する<small>検知したリクエストを止めます</small></span></label></fieldset>
+<div class="two"><label>1つのIPからのアクセス上限<small>1分あたり</small><input type="number" name="rateLimit" min="10" max="100000" value="${c.rateLimit}" required></label><label>ログイン試行の上限<small>5分あたり</small><input type="number" name="loginLimit" min="3" max="1000" value="${c.loginLimit}" required></label></div>
+<label>ログインURL<small>1行に1つ</small><textarea name="loginPaths" rows="3">${c.loginPaths.join('\n')}</textarea></label>
+<label>常に遮断するIPアドレス<small>1行に1つ</small><textarea name="blockedIps" rows="3">${c.blockedIps.join('\n')}</textarea></label>
+<button class="button">設定を保存する</button><p class="muted">保存した設定は15秒ほどで反映されます。</p></form>
+<h2>設置方法</h2><ol class="steps"><li><form method="post" action="/sites/${s.id}/guard/key"><button class="button ghost">接続キーを${s.guard_key_hash ? '再発行' : '発行'}する</button></form>${s.guard_key_hash && html`<small>再発行すると、今のキーは使えなくなります。</small>`}</li>
+<li><a href="/downloads/siteguard.cjs">siteguard.cjsをダウンロード</a>し、サイトのサーバーに置きます(Node.js 18以降が必要です)。</li>
+<li>次のどちらかの方法で動かします。<h3>Node.js(Express)に組み込む</h3><pre>const { siteguard } = require('./siteguard.cjs');
+
+app.use(express.json());
+app.use(siteguard({
+  endpoint: '${publicUrl}',
+  key: process.env.SITEGUARD_KEY,
+  trustProxy: 0, // nginxなどが前に1台あるなら1
+}));</pre><h3>PHPやRubyなど、ほかのサイトの前に置く</h3><pre>node siteguard.cjs \\
+  --upstream http://127.0.0.1:3000 \\
+  --listen 8080 --trust-proxy 1 \\
+  --endpoint ${publicUrl}</pre><p>nginxなどでHTTPSを受け、その転送先を8080番にします。nginxでは <code>proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;</code> も設定してください。</p></li></ol>`, user);
+};
