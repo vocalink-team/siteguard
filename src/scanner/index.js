@@ -34,6 +34,9 @@ export async function scan(net, host, { guardKeyHash } = {}) {
   }
 
   const [[plain, plainErr], [secure, secureErr]] = await Promise.all([attempt(follow(`http://${host}/`)), attempt(follow(`https://${host}/`))]);
+  // こちら側の通信制限を、相手のサイトの問題として報告しない
+  const infra = [plainErr, secureErr].find((e) => e?.infra);
+  if (infra) throw new Error(`診断サーバーの通信制限により、診断できませんでした: ${infra.message}`);
   if (!plain && !secure) throw new Error(`サイトに接続できませんでした: ${secureErr?.message ?? plainErr?.message}`);
 
   if (!secure) findings.push(f('no-https', 'high', 'HTTPSで接続できない', '通信内容が暗号化されず、盗聴や改ざんを受けるおそれがあります。', "Let's Encryptなどで証明書を取得し、HTTPSを有効にします。", secureErr?.message));

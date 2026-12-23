@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import tls from 'node:tls';
+import { openTunnel, proxyFromEnv } from './net.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -29,18 +31,38 @@ async function probeAll() {
   for (const [host, port] of TARGETS) out.push({ host, port, error: await connect(host, port) }); // 接続数の制限にかからないよう順番に試す
   return out;
 }
+// 中継サーバー経由の確認。IPアドレス指定が使えることが必須。証明書が本物かも調べ、中継側が通信を差し替えていないか確かめる
+async function probeProxy(proxy = proxyFromEnv()) {
+  if (!proxy) return null;
+  const host = 'www.google.com', out = [];
+  let ip; try { ip = (await dns.lookup(host, { family: 4 })).address; } catch { return [{ name: '名前解決', error: '失敗' }]; }
+  for (const [name, to, port] of [['IP指定・443番', ip, 443], ['IP指定・80番', ip, 80], ['名前指定・443番', host, 443], ['名前指定・80番', host, 80]]) {
+    try {
+      const raw = await openTunnel(proxy, to, port, AbortSignal.timeout(8000));
+      out.push({ name, error: await new Promise((ok) => {
+        const s = port === 443 ? tls.connect({ socket: raw, servername: host, rejectUnauthorized: false }) : raw;
+        const end = (r) => { clearTimeout(t); s.destroy(); raw.destroy(); ok(r); }, t = setTimeout(() => end('応答なし'), 8000);
+        s.on('error', (e) => end(`通信に失敗 (${e.code ?? 'ERROR'})`)); s.on('close', () => end('切断'));
+        if (port === 443) s.on('secureConnect', () => end(s.authorized ? '' : `証明書が差し替えられています (${s.authorizationError?.code ?? s.authorizationError})`));
+        else { s.on('data', (c) => end(/^HTTP\/1/.test(String(c)) ? '' : '応答が不正')); s.write(`HEAD / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`); s.resume(); }
+      }) });
+    } catch (e) { out.push({ name, error: e.message }); }
+  }
+  return out;
+}
 const canTxt = () => new dns.Resolver({ timeout: 4000, tries: 1 }).resolveTxt('google.com').then((r) => r.length > 0, () => false);
 
-export function startCheck({ port, host, dir = path.dirname(process.env.DB_PATH ?? 'data/siteguard.db'), probes = { connections: probeAll, txt: canTxt } }) {
+export function startCheck({ port, host, dir = path.dirname(process.env.DB_PATH ?? 'data/siteguard.db'), probes = { connections: probeAll, txt: canTxt, proxy: probeProxy } }) {
   const boots = countBoot(dir);
   // 閲覧のたびに外部へ通信しないよう、結果を30秒間使い回す
   let results, at = 0;
-  const probe = () => { if (!results || Date.now() - at > 30_000) { at = Date.now(); results = Promise.all([probes.connections(), probes.txt()]); } return results; };
+  const probe = () => { if (!results || Date.now() - at > 30_000) { at = Date.now(); results = Promise.all([probes.connections(), probes.txt(), probes.proxy()]); } return results; };
   probe();
   const server = http.createServer(async (req, res) => {
-    const [conns, txt] = await probe();
+    const [conns, txt, via] = await probe();
     const open = (port) => conns.some((c) => c.port === port && !c.error && c.host !== 'discord.com');
-    const proxy = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'].some((n) => process.env[n] || process.env[n.toLowerCase()]);
+    const viaOk = (port) => via?.some((x) => x.name === `IP指定・${port}番` && !x.error);
+    const ready = (port) => (via ? viaOk(port) : open(port));
     const h = req.headers, proto = String(h['x-forwarded-proto'] ?? '').split(',')[0].trim();
     const secure = proto === 'https' || /"scheme":"https"/.test(h['cf-visitor'] ?? '');
     const name = String(h.host ?? '').replace(/:\d+$/, ''), domain = /[a-z]/i.test(name) && !name.startsWith('[') && name !== 'localhost';
@@ -48,9 +70,10 @@ export function startCheck({ port, host, dir = path.dirname(process.env.DB_PATH 
     const rows = [
       [true, 'Node.jsのバージョン', process.versions.node],
       [boots > 1 ? true : boots ? null : false, 'データの保存', boots > 1 ? `再起動後も残っています(起動${boots}回目)` : boots ? '書き込めました。サーバーを再起動し、このページを開き直してください' : '書き込めません'],
-      [open(443) && open(80), '診断のための外部通信', `443番: ${open(443) ? '可' : '不可'} / 80番: ${open(80) ? '可' : '不可'}`],
-      ...conns.map((c) => [c.error ? false : true, `${c.host}:${c.port}`, c.error ? `${REASON[c.error] ?? '失敗'} (${c.error})` : '接続できました']),
-      [null, 'プロキシの指定', proxy ? 'あり' : 'なし'],
+      [Boolean(ready(443) && ready(80)), '診断のための外部通信', `443番: ${ready(443) ? '可' : '不可'} / 80番: ${ready(80) ? '可' : '不可'}${via ? '(プロキシ経由)' : ''}`],
+      ...(via ?? []).map((x) => [!x.error, `プロキシ ${x.name}`, x.error || '接続できました']),
+      ...conns.map((c) => [c.error ? (via ? null : false) : true, `直接 ${c.host}:${c.port}`, c.error ? `${REASON[c.error] ?? '失敗'} (${c.error})` : '接続できました']),
+      [null, 'プロキシの指定', via ? 'あり' : 'なし'],
       [txt, 'DNSの問い合わせ', txt ? '可' : '不可(DNSでの所有確認とメール設定の診断が使えません)'],
       [domain, 'ドメイン名でのアクセス', domain ? name : 'ドメイン名ではなくIPアドレスなどで開いています'],
       [secure, 'HTTPSでのアクセス', secure ? '可' : 'HTTPSを確認できません。アドレスがhttps://で始まる場合は、その旨を伝えてください'],

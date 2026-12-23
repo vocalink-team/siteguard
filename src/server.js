@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openDb, cleanup } from './db.js';
 import { createApp } from './app.js';
+import { createNet, proxyFromEnv } from './net.js';
 
 const port = Number(process.env.PORT ?? 3000), host = process.env.HOST ?? '127.0.0.1';
 const publicUrl = process.env.PUBLIC_URL ?? `http://localhost:${port}`;
@@ -16,7 +17,7 @@ const dbPath = process.env.DB_PATH ?? 'data/siteguard.db';
 fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
 const db = openDb(dbPath);
 cleanup(db); setInterval(() => cleanup(db), 3600e3).unref();
-createApp({ db, publicUrl, inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) }).listen(port, host, (e) => {
+createApp({ db, publicUrl, net: createNet({ proxy: proxyFromEnv() }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) }).listen(port, host, (e) => {
   if (e) throw e;
   console.log(`SiteGuard: ${publicUrl}`);
 });

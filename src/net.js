@@ -40,10 +40,48 @@ export function normalizeHost(input) {
   return h;
 }
 
-export class NetError extends Error {}
+/** infra=true は診断対象ではなく、こちらのサーバー側の通信制限が原因であることを示す */
+export class NetError extends Error { constructor(message, infra = false) { super(message); this.infra = infra; } }
+
+/** レンタル環境が指定する中継サーバー。未指定ならnull */
+export function proxyFromEnv(env = process.env) {
+  for (const n of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) if (env[n]) return env[n];
+  return null;
+}
+
+/** 中継サーバーのCONNECTで、host:portまでの通信路を開く */
+export function openTunnel(proxy, host, port, signal) {
+  return new Promise((ok, ng) => {
+    let p; try { p = new URL(proxy); } catch { return ng(new NetError('プロキシの指定を読み取れません', true)); }
+    if (p.protocol !== 'http:') return ng(new NetError(`対応していない種類のプロキシです (${p.protocol.slice(0, -1)})`, true));
+    const s = net.connect({ host: p.hostname.replace(/^\[|\]$/g, ''), port: Number(p.port || 80), signal });
+    const target = `${net.isIP(host) === 6 ? `[${host}]` : host}:${port}`;
+    let buf = Buffer.alloc(0), connected = false;
+    const fail = (e) => { s.destroy(); ng(e); };
+    const onError = (e) => fail(e.name === 'AbortError' && connected ? new NetError('応答がタイムアウトしました') : new NetError('プロキシとの通信に失敗しました', !connected));
+    const onEnd = () => fail(new NetError('プロキシが接続を閉じました'));
+    const onData = (c) => {
+      buf = Buffer.concat([buf, c]);
+      const i = buf.indexOf('\r\n\r\n');
+      if (i < 0) { if (buf.length > 16384) fail(new NetError('プロキシの応答が不正です', true)); return; }
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(buf.toString('latin1', 0, 40))?.[1] ?? 0);
+      // 403/407/429などは中継側の制限。502や504は相手につながらなかった場合
+      if (status < 200 || status > 299) return fail(new NetError(`プロキシ経由で接続できませんでした (${status})`, ![502, 503, 504].includes(status)));
+      s.off('data', onData); s.off('end', onEnd); s.off('error', onError); s.pause();
+      if (buf.length > i + 4) s.unshift(buf.subarray(i + 4));
+      ok(s);
+    };
+    s.on('error', onError); s.on('end', onEnd); s.on('data', onData);
+    s.on('connect', () => {
+      connected = true;
+      const auth = p.username ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString('base64')}\r\n` : '';
+      s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`);
+    });
+  });
+}
 
 /** allowPrivate / resolve / ports はテストとデモ専用。環境変数からは変更できない */
-export function createNet({ allowPrivate = false, resolve, ports = { http: 80, https: 443 }, resolveTxt, timeout = 10_000 } = {}) {
+export function createNet({ allowPrivate = false, resolve, ports = { http: 80, https: 443 }, resolveTxt, timeout = 10_000, proxy = null } = {}) {
   const lookupAll = resolve ?? (async (h) => (await dns.lookup(h, { all: true })).map((r) => r.address));
 
   async function pin(host) {
@@ -59,13 +97,16 @@ export function createNet({ allowPrivate = false, resolve, ports = { http: 80, h
     const u = new URL(url);
     if (!['http:', 'https:'].includes(u.protocol) || u.port) throw new NetError('許可されていないURLです');
     const secure = u.protocol === 'https:';
-    const ip = await pin(u.hostname);
+    const ip = await pin(u.hostname), signal = AbortSignal.timeout(timeout), port = secure ? ports.https : ports.http;
+    // 中継時も検査済みのIPアドレスを指定する(名前で渡すと、中継側で別のIPに解決されるおそれがある)
+    const raw = proxy && await openTunnel(proxy, ip, port, signal);
+    const tlsOptions = { servername: u.hostname, rejectUnauthorized: false }; // 証明書の異常はtlsProbeで別に報告する。秘密情報は送らない
     return new Promise((ok, ng) => {
-      const req = (secure ? https : http).request({
-        host: ip, port: secure ? ports.https : ports.http, servername: u.hostname,
-        path: u.pathname + u.search, method, agent: false,
-        rejectUnauthorized: false, // 証明書の異常はtlsProbeで別に報告する。秘密情報は送らない
-        signal: AbortSignal.timeout(timeout),
+      const req = (secure && !raw ? https : http).request({
+        host: ip, port, ...tlsOptions,
+        path: u.pathname + u.search, method,
+        ...(raw ? { createConnection: () => (secure ? tls.connect({ socket: raw, ...tlsOptions }) : raw) } : { agent: false }),
+        signal,
         headers: { host: u.host, 'user-agent': 'SiteGuard/0.1 (security check requested by site owner)', accept: '*/*', 'accept-encoding': 'identity', ...headers },
       }, (res) => {
         const chunks = []; let size = 0;
@@ -74,6 +115,7 @@ export function createNet({ allowPrivate = false, resolve, ports = { http: 80, h
         res.on('end', done);
         res.on('error', ng);
       });
+      if (raw && !secure) req.on('socket', (s) => s.resume()); // openTunnelが止めた受信を、受け取る準備ができてから再開する
       req.on('error', (e) => ng(new NetError(e.name === 'AbortError' || e.name === 'TimeoutError' ? '応答がタイムアウトしました' : `接続できませんでした (${e.code ?? e.message})`)));
       req.end();
     });
@@ -81,11 +123,12 @@ export function createNet({ allowPrivate = false, resolve, ports = { http: 80, h
 
   async function tlsProbe(host, options = {}) {
     const ip = await pin(host);
+    const raw = proxy && await openTunnel(proxy, ip, ports.https, AbortSignal.timeout(timeout));
     return new Promise((ok, ng) => {
       let s;
       try {
-        s = tls.connect({ host: ip, port: ports.https, servername: host, rejectUnauthorized: false, ...options });
-      } catch (e) { return ng(e); }
+        s = tls.connect({ ...(raw ? { socket: raw } : { host: ip, port: ports.https }), servername: host, rejectUnauthorized: false, ...options });
+      } catch (e) { raw?.destroy(); return ng(e); }
       s.setTimeout(timeout, () => s.destroy(new NetError('TLS接続がタイムアウトしました')));
       s.on('error', ng);
       s.on('secureConnect', () => {
