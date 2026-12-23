@@ -1,20 +1,32 @@
 // 応答の内容から問題を見つける純粋関数群。通信はしない。
 const f = (id, severity, title, detail, fix, evidence) => ({ id, severity, title, detail, fix, ...(evidence ? { evidence: String(evidence).slice(0, 300) } : {}) });
 
+/** HTMLのhead内のmetaタグで指定されたCSP。frame-ancestorsはmetaでは無効なので、呼び出し側で区別する */
+function metaCsp(res) {
+  if (!/html/i.test(res.headers['content-type'] ?? '')) return [];
+  const html = stripComments(res.body ?? ''), end = html.search(/<\/head|<body/i);
+  return (html.slice(0, end < 0 ? undefined : end).match(/<meta\b[^<>]{0,8000}>/gi) ?? [])
+    .filter((t) => attr(t, 'http-equiv')?.trim().toLowerCase() === 'content-security-policy')
+    .map((t) => (attr(t, 'content') ?? '').replace(/&#0?39;|&apos;/g, "'").toLowerCase()).filter((p) => p.trim());
+}
+
 export function checkHeaders(res) {
   const h = res.headers, out = [], https = res.url.startsWith('https:');
-  const csp = [h['content-security-policy'] ?? ''].flat().join(';').toLowerCase();
+  const sent = [h['content-security-policy'] ?? ''].flat().join(',').toLowerCase().split(',').filter((p) => p.trim());
+  const policies = [...sent, ...metaCsp(res)];
   if (https) {
     const m = /max-age\s*=\s*"?(\d+)/i.exec(h['strict-transport-security'] ?? '');
     if (!m || +m[1] < 15552000) out.push(f('hsts', 'medium', m ? 'HSTSの有効期間が短い' : 'HSTSが設定されていない', '利用者が最初にHTTPで接続したとき、通信を盗聴・改ざんされる余地があります。', '全ページがHTTPSで動くことを確かめてから、次のヘッダーを追加します。\nStrict-Transport-Security: max-age=31536000', h['strict-transport-security']));
   }
-  if (!csp) out.push(f('csp', 'medium', 'CSP(Content-Security-Policy)がない', 'XSSの欠陥があった場合に、不正なスクリプトの実行を抑える仕組みがありません。', 'まずContent-Security-Policy-Report-Onlyで影響を確認し、その後に有効化します。\n例: Content-Security-Policy: default-src \'self\'; object-src \'none\'; base-uri \'self\'; frame-ancestors \'self\''));
+  if (!policies.length) out.push(f('csp', 'medium', 'CSP(Content-Security-Policy)がない', 'XSSの欠陥があった場合に、不正なスクリプトの実行を抑える仕組みがありません。', 'まずContent-Security-Policy-Report-Onlyで影響を確認し、その後に有効化します。\n例: Content-Security-Policy: default-src \'self\'; object-src \'none\'; base-uri \'self\'; frame-ancestors \'self\''));
   else {
-    const script = /(?:^|;)\s*script-src\s+([^;]*)/.exec(csp)?.[1] ?? /(?:^|;)\s*default-src\s+([^;]*)/.exec(csp)?.[1];
-    if (script === undefined) out.push(f('csp-script', 'low', 'CSPがスクリプトを制限していない', 'script-srcもdefault-srcもないため、XSS対策としては働きません。', 'script-src \'self\' などを追加します。'));
-    else if (script.includes("'unsafe-inline'") && !/'nonce-|'sha(?:256|384|512)-|'strict-dynamic'/.test(script)) out.push(f('csp-inline', 'low', "CSPで'unsafe-inline'が許可されている", '埋め込まれたインラインスクリプトが実行されるため、XSS対策の効果が大きく下がります。', 'インラインスクリプトを外部ファイルに移すか、nonce方式に切り替えます。'));
+    // ポリシーが複数あるとき、ブラウザはすべてを同時に適用する。1つでも制限していれば有効
+    const src = (p, n) => new RegExp(`(?:^|;)\\s*${n}(?:\\s+([^;]*))?(?:;|$)`).exec(p);
+    const scripts = policies.map((p) => src(p, 'script-src') ?? src(p, 'default-src')).filter(Boolean).map((m) => m[1] ?? '');
+    if (!scripts.length) out.push(f('csp-script', 'low', 'CSPがスクリプトを制限していない', 'script-srcもdefault-srcもないため、XSS対策としては働きません。', 'script-src \'self\' などを追加します。'));
+    else if (scripts.every((x) => x.includes("'unsafe-inline'") && !/'nonce-|'sha(?:256|384|512)-|'strict-dynamic'/.test(x))) out.push(f('csp-inline', 'low', "CSPで'unsafe-inline'が許可されている", '埋め込まれたインラインスクリプトが実行されるため、XSS対策の効果が大きく下がります。', 'インラインスクリプトを外部ファイルに移すか、nonce方式に切り替えます。'));
   }
-  if (!h['x-frame-options'] && !csp.includes('frame-ancestors')) out.push(f('frame', 'medium', 'クリックジャッキング対策がない', '他のサイトに透明な枠として埋め込まれ、利用者が意図しない操作をさせられるおそれがあります。', '次のどちらかを追加します。\nX-Frame-Options: SAMEORIGIN\nContent-Security-Policy: frame-ancestors \'self\''));
+  if (!h['x-frame-options'] && !sent.some((p) => p.includes('frame-ancestors'))) out.push(f('frame', 'medium', 'クリックジャッキング対策がない', '他のサイトに透明な枠として埋め込まれ、利用者が意図しない操作をさせられるおそれがあります。', '次のどちらかを追加します。\nX-Frame-Options: SAMEORIGIN\nContent-Security-Policy: frame-ancestors \'self\''));
   if (!/nosniff/i.test(h['x-content-type-options'] ?? '')) out.push(f('nosniff', 'low', 'X-Content-Type-Optionsがない', 'ブラウザがファイルの種類を推測し、画像などをスクリプトとして扱う場合があります。', 'X-Content-Type-Options: nosniff'));
   if (!h['referrer-policy']) out.push(f('referrer', 'info', 'Referrer-Policyがない', '多くのブラウザの初期設定は安全寄りですが、明示すると確実です。', 'Referrer-Policy: strict-origin-when-cross-origin'));
   const leak = [/\d/.test(h.server ?? '') && `Server: ${h.server}`, h['x-powered-by'] && `X-Powered-By: ${h['x-powered-by']}`, h['x-aspnet-version'] && `X-AspNet-Version: ${h['x-aspnet-version']}`].filter(Boolean);

@@ -61,13 +61,15 @@ export async function scan(net, host, { guardKeyHash } = {}) {
 
   // 負荷をかけないよう1件ずつ確認する
   const base = `${secure ? 'https' : 'http'}://${host}`;
-  let errors = 0;
+  let errors = 0; const failed = [];
   for (const e of EXPOSED) {
-    const [r] = await attempt(get(base + e[0], {}, 64 * 1024));
-    if (!r) { if (++errors >= 3) break; continue; }
+    const check = () => attempt(get(base + e[0], {}, 64 * 1024));
+    let [r, err] = await check();
+    if (!r) [r, err] = await check(); // 一時的な通信の失敗に備えて1回だけやり直す
+    if (!r) { failed.push(`${e[0]}: ${err.message}`); if (++errors >= 3) break; continue; }
     if (r.status === 200 && e[3](r)) findings.push(exposedFinding(e));
   }
-  if (errors) findings.push(f('incomplete', 'info', '公開ファイルの検査が一部完了しなかった', `${errors}件の確認で応答がありませんでした。${errors >= 3 ? '残りの確認は中止しました。' : ''}`, '時間をおいて再度診断します。'));
+  if (errors) findings.push(f('incomplete', 'info', '公開ファイルの検査が一部完了しなかった', `${errors}件の確認で応答がありませんでした。${errors >= 3 ? '残りの確認は中止しました。' : ''}`, '時間をおいて再度診断します。', failed.join('\n')));
 
   // メールの成りすまし対策
   const [spf, dmarc] = await Promise.all([net.getTxt(bare(host)), net.getTxt(`_dmarc.${bare(host)}`)]);
