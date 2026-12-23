@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { FILE_PATH, TXT_PREFIX } from './verify.js';
 import { ACCOUNT_URL } from './oidc.js';
 
@@ -12,10 +14,13 @@ const SEV = { critical: '緊急', high: '高', medium: '中', low: '低', info: 
 const RULE = { sqli: 'SQLインジェクション', xss: 'XSS', traversal: 'ファイルの不正参照', command: 'コマンド実行', jndi: 'JNDI攻撃(Log4Shell)', probe: '機密ファイルの探索', scanner: '攻撃ツール', rate: '過剰アクセス', login: 'ログイン総当たり', blocklist: '遮断リスト', ban: '一時的な全遮断' };
 const STATUS = { queued: '順番待ち', running: '診断中', done: '完了', failed: '失敗' };
 
+/** 中身から作った目印をURLに付け、更新後に古いCSSがブラウザーに残らないようにする */
+const asset = (name) => `/${name}?v=${createHash('sha256').update(readFileSync(new URL(`../public/${name}`, import.meta.url))).digest('hex').slice(0, 10)}`;
+const CSS = asset('style.css'), FIELD = asset('field.js');
 const SITE = 'https://www.vocalink-team.com';
 const LOGO = html`<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" fill="none" stroke="#2457d6" stroke-width="1.5"/><path d="M11 13l6 14 6-14" fill="none" stroke="#0a0a0a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M25 13v14h5" fill="none" stroke="#2457d6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span class="vl">VOCALINK </span>SiteGuard</span>`;
 function layout(title, body, user) {
-  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css?v=3"><script src="/field.js?v=3" defer></script></head>
+  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="${CSS}"><script src="${FIELD}" defer></script></head>
 <body><canvas id="field" aria-hidden="true"></canvas><div class="bg-grid" aria-hidden="true"></div><div class="bg-glow" aria-hidden="true"></div><div class="bg-glow g2" aria-hidden="true"></div>
 <header class="top"><div class="wrap nav"><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a>${user
     ? html`<nav aria-label="メニュー"><a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
