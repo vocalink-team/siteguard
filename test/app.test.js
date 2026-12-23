@@ -78,6 +78,9 @@ test('CSRF、総当たり、XSSへの対策', async (t) => {
   const s = await start(t), a = await s.register('a@siteguard.dev');
   assert.equal((await a('/sites', { host: HOST }, { origin: 'https://evil.dev' })).status, 403);
   assert.equal((await a('/sites', { host: HOST }, { origin: 'null' })).status, 403);
+  for (const site of ['cross-site', 'same-site', 'none']) assert.equal((await a('/sites', { host: HOST }, { origin: 'null', 'sec-fetch-site': site })).status, 403);
+  assert.equal((await a('/sites', { host: HOST }, { origin: 'https://evil.dev', 'sec-fetch-site': 'same-origin' })).status, 403);
+  assert.equal((await a('/sites', { host: HOST }, { origin: 'null', 'sec-fetch-site': 'same-origin' })).status, 303);
   const x = await a('/sites', { host: '"><script>alert(1)</script>' });
   assert.doesNotMatch(x.text, /<script/);
   const c = s.client(); let last;

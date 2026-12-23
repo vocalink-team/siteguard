@@ -13,7 +13,7 @@ const RULE = { sqli: 'SQLインジェクション', xss: 'XSS', traversal: 'フ�
 const STATUS = { queued: '順番待ち', running: '診断中', done: '完了', failed: '失敗' };
 
 function layout(title, body, user) {
-  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css"></head>
+  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css"></head>
 <body><header class="top"><a class="brand" href="/">SiteGuard</a>${user
     ? html`<nav><a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
     : html`<nav><a href="/login">ログイン</a><a href="/register">新規登録</a></nav>`}</header><main>${body}</main></body></html>`.toString();

@@ -62,7 +62,9 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   app.use(express.urlencoded({ extended: false, limit: '20kb' }));
   app.use((req, res, next) => {
     // CSRF対策: 変更操作は自サイトの画面から送られたものだけを受け付ける
-    if (!['GET', 'HEAD'].includes(req.method) && req.get('origin') !== origin) return res.status(403).send(v.message('操作を受け付けられませんでした', 'ページを開き直してから、もう一度お試しください。'));
+    // 公開環境がno-referrerを付け足すとOriginがnullになるため、ブラウザーが付け、ページからは偽れないSec-Fetch-Siteでも判定する
+    const from = req.get('origin'), own = from === origin || ((!from || from === 'null') && req.get('sec-fetch-site') === 'same-origin');
+    if (!['GET', 'HEAD'].includes(req.method) && !own) return res.status(403).send(v.message('操作を受け付けられませんでした', 'ページを開き直してから、もう一度お試しください。'));
     const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`).exec(req.get('cookie') ?? '');
     req.token = m?.[1]; req.user = sessionUser(db, req.token);
     res.set('Cache-Control', 'no-store');
