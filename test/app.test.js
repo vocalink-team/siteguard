@@ -82,7 +82,7 @@ test('CSRF、総当たり、XSSへの対策', async (t) => {
   assert.equal((await a('/sites', { host: HOST }, { origin: 'https://evil.dev', 'sec-fetch-site': 'same-origin' })).status, 403);
   assert.equal((await a('/sites', { host: HOST }, { origin: 'null', 'sec-fetch-site': 'same-origin' })).status, 303);
   const x = await a('/sites', { host: '"><script>alert(1)</script>' });
-  assert.doesNotMatch(x.text, /<script/);
+  assert.doesNotMatch(x.text, /<script>/);
   const c = s.client(); let last;
   for (let i = 0; i < 11; i++) last = await c('/login', { email: 'a@siteguard.dev', password: 'wrong' });
   assert.equal(last.status, 429);

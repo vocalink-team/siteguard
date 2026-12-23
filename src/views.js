@@ -12,25 +12,35 @@ const SEV = { critical: '緊急', high: '高', medium: '中', low: '低', info: 
 const RULE = { sqli: 'SQLインジェクション', xss: 'XSS', traversal: 'ファイルの不正参照', command: 'コマンド実行', jndi: 'JNDI攻撃(Log4Shell)', probe: '機密ファイルの探索', scanner: '攻撃ツール', rate: '過剰アクセス', login: 'ログイン総当たり', blocklist: '遮断リスト', ban: '一時的な全遮断' };
 const STATUS = { queued: '順番待ち', running: '診断中', done: '完了', failed: '失敗' };
 
+const SITE = 'https://www.vocalink-team.com';
+const LOGO = html`<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" fill="none" stroke="#2457d6" stroke-width="1.5"/><path d="M11 13l6 14 6-14" fill="none" stroke="#0a0a0a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M25 13v14h5" fill="none" stroke="#2457d6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span class="vl">VOCALINK </span>SiteGuard</span>`;
 function layout(title, body, user) {
-  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css"></head>
-<body><header class="top"><a class="brand" href="/">SiteGuard</a>${user
-    ? html`<nav><a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
-    : html`<nav><a href="/login">ログイン</a><a href="/register">新規登録</a></nav>`}</header><main>${body}</main></body></html>`.toString();
+  return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css?v=3"><script src="/field.js?v=3" defer></script></head>
+<body><canvas id="field" aria-hidden="true"></canvas><div class="bg-grid" aria-hidden="true"></div><div class="bg-glow" aria-hidden="true"></div><div class="bg-glow g2" aria-hidden="true"></div>
+<header class="top"><div class="wrap nav"><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a>${user
+    ? html`<nav aria-label="メニュー"><a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
+    : html`<nav aria-label="メニュー"><a class="cta" href="/register">新規登録</a><a class="outline" href="/login">ログイン</a></nav>`}</div></header><main>${body}</main>
+<footer class="foot"><div class="wrap"><div class="foot-grid"><div><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a><p>運営：VOCALINK-TEAM</p></div>
+<div><h2>VOCALINK-TEAM</h2><ul><li><a href="${SITE}/">公式サイト</a></li><li><a href="${ACCOUNT_URL}">VOCALINK ACCOUNT</a></li></ul></div>
+<div><h2>お問い合わせ</h2><ul><li><a href="${SITE}/request.html">お問い合わせ</a></li><li><a href="${SITE}/privacy.html">公式サイトのプライバシーポリシー</a></li></ul></div></div>
+<div class="foot-bottom">© VOCALINK-TEAM</div></div></footer></body></html>`.toString();
 }
+/** 公式サイトの下層ページと同じ見出し(英字のラベル+大きな題名+青い点) */
+const head = (label, t) => html`<div class="eyebrow">${label}</div><h1>${t}<i aria-hidden="true">.</i></h1>`;
 const alert = (m) => m && html`<p class="alert" role="alert">${m}</p>`;
-export const message = (t, m, user) => layout(t, html`<h1>${t}</h1><p>${m}</p><p><a href="/">トップへ戻る</a></p>`, user);
+export const message = (t, m, user) => layout(t, html`${head('SiteGuard', t)}<p>${m}</p><p><a href="/">トップへ戻る</a></p>`, user);
 
-export const landing = (guard) => layout('サイトの診断', html`<section class="hero"><h1>サイトの弱点を、攻撃される前に見つける。</h1>
+export const landing = (guard) => layout('サイトの診断', html`<section class="hero"><div class="eyebrow">Website security check</div><h1>サイトの弱点を、<i>攻撃される前に。</i></h1>
 <p>ドメインを登録すると、危険な設定や公開されたままの機密ファイルを調べ、直し方と一緒に報告します。</p>
-<p><a class="button" href="/register">サイトを登録する</a></p></section>
-<dl class="facts"><div><dt>診断</dt><dd>HTTPS、セキュリティヘッダー、Cookie、公開ファイル、外部スクリプト、メールの成りすまし対策を調べます。攻撃用のデータは送りません。</dd></div>
-${guard && html`<div><dt>防御</dt><dd>SQLインジェクションやXSS、ログインの総当たり、過剰アクセスを検知します。最初は記録だけを行い、確認してから遮断に切り替えられます。</dd></div>`}
-<div><dt>所有確認</dt><dd>診断できるのは、管理者であることを確認できたサイトだけです。</dd></div></dl>`);
+<div class="actions"><a class="button" href="/register">サイトを登録する <span aria-hidden="true">→</span></a><a class="button ghost" href="/login">ログイン</a></div></section>
+<div class="cards"><section class="card"><h2>診断</h2><p>HTTPS、セキュリティヘッダー、Cookie、公開ファイル、外部スクリプト、メールの成りすまし対策を調べます。攻撃用のデータは送りません。</p></section>
+${guard && html`<section class="card"><h2>防御</h2><p>SQLインジェクションやXSS、ログインの総当たり、過剰アクセスを検知します。最初は記録だけを行い、確認してから遮断に切り替えられます。</p></section>`}
+<section class="card"><h2>所有確認</h2><p>診断できるのは、管理者であることを確認できたサイトだけです。知らない人に自分のサイトを調べられる心配はありません。</p></section></div>
+<h2>使い方</h2><ol class="flow"><li class="card"><h3>登録する</h3><p>調べたいサイトのドメインを追加します。</p></li><li class="card"><h3>所有を確認する</h3><p>DNSかファイルで、管理者であることを示します。</p></li><li class="card"><h3>診断する</h3><p>ボタンを押すと、数十秒ほどで結果が出ます。</p></li><li class="card"><h3>直す</h3><p>危険度の高い順に、直し方を確認します。</p></li></ol>`);
 
 export const authForm = (kind, { email = '', error, invite } = {}) => {
   const reg = kind === 'register', t = reg ? '新規登録' : 'ログイン';
-  return layout(t, html`<div class="narrow"><h1>${t}</h1>${alert(error)}<form method="post" action="/${kind}" class="stack">
+  return layout(t, html`${head('SiteGuard', t)}<div class="panel">${alert(error)}<form method="post" action="/${kind}" class="stack">
 <label>メールアドレス<input type="email" name="email" value="${email}" required autocomplete="username" maxlength="254"></label>
 <label>パスワード${reg && html`<small>12文字以上</small>`}<input type="password" name="password" required ${reg && html`minlength="12"`} maxlength="200" autocomplete="${reg ? 'new-password' : 'current-password'}"></label>
 ${reg && invite && html`<label>招待コード<input name="invite" required maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}
@@ -42,32 +52,32 @@ ${reg && AGREE}
 const AGREE = html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>`;
 export const vocalinkForm = ({ kind, invite, error }) => {
   const reg = kind === 'register', t = reg ? '新規登録' : 'ログイン';
-  return layout(t, html`<div class="narrow"><h1>${t}</h1>${alert(error)}
+  return layout(t, html`${head('VOCALINK ACCOUNT', t)}<div class="panel">${alert(error)}
 ${reg ? html`<p>SiteGuardは、VOCALINK ACCOUNTで利用します。お持ちでない方は、次の画面で作成できます。</p><form method="post" action="/register" class="stack">
 ${invite && html`<label>招待コード<input name="invite" required maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}${AGREE}
 <button class="button">VOCALINK ACCOUNTで登録する</button></form><p>登録済みの方は<a href="/login">ログイン</a></p>`
     : html`<p><a class="button" href="/auth/start">VOCALINK ACCOUNTでログイン</a></p><p>パスワードを忘れた方は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で再設定できます。</p><p>はじめての方は<a href="/register">新規登録</a></p>`}</div>`);
 };
-export const goVocalink = (url) => layout('移動しています', html`<div class="narrow"><h1>VOCALINK ACCOUNTに移動します</h1><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
-export const account = (user, { vocalink, error }) => layout('アカウント', html`<div class="narrow"><h1>アカウント</h1>${alert(error)}
+export const goVocalink = (url) => layout('移動しています', html`${head('VOCALINK ACCOUNT', '移動しています')}<div class="panel"><p>VOCALINK ACCOUNTに移動します。</p><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
+export const account = (user, { vocalink, error }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
 <dl class="options-dl"><dt>メールアドレス</dt><dd class="host">${user.email}</dd></dl>
 ${vocalink && html`<p>メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
-<h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
+</div><section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
 <form method="post" action="/account/delete" class="stack"><label>確認のため、メールアドレスを入力してください<input type="email" name="email" required autocomplete="off" maxlength="254"></label>
 ${!vocalink && html`<label>パスワード<input type="password" name="password" required autocomplete="current-password" maxlength="200"></label>`}
-<button class="button red">退会してデータを削除する</button></form></div>`, user);
-export const deleted = (vocalink) => layout('退会しました', html`<h1>退会しました</h1><p>登録したサイトと診断結果を削除しました。</p>${vocalink && html`<p><a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>の「連携中のサービス」で、SiteGuardとの連携も解除できます。</p>`}<p><a href="/">トップへ戻る</a></p>`);
+<button class="button red">退会してデータを削除する</button></form></section>`, user);
+export const deleted = (vocalink) => layout('退会しました', html`${head('SiteGuard', '退会しました')}<p>登録したサイトと診断結果を削除しました。</p>${vocalink && html`<p><a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>の「連携中のサービス」で、SiteGuardとの連携も解除できます。</p>`}<p><a href="/">トップへ戻る</a></p>`);
 
 const gradeMark = (s) => (s?.status === 'done' ? html`<span class="grade g${s.grade}">${s.grade}</span>` : html`<span class="grade none">–</span>`);
 const guardState = (s) => (!s.guard_seen_at ? ['off', '未設置'] : Date.now() - s.guard_seen_at > 5 * 60e3 ? ['warn', '通信なし'] : s.config?.mode === 'block' ? ['ok', '遮断中'] : ['mon', '記録のみ']);
 const pill = ([c, t]) => html`<span class="pill ${c}">${t}</span>`;
 
-export const sites = (user, list, { error, value = '' } = {}) => layout('サイト一覧', html`<h1>サイト一覧</h1>${alert(error)}
+export const sites = (user, list, { error, value = '' } = {}) => layout('サイト一覧', html`${head('SiteGuard', 'サイト一覧')}${alert(error)}
 <form method="post" action="/sites" class="inline"><label>追加するサイト<input name="host" value="${value}" placeholder="www.your-site.jp" required maxlength="300" autocapitalize="none" spellcheck="false"></label><button class="button">追加する</button></form>
 ${list.length ? html`<ul class="rows">${list.map((s) => html`<li>${gradeMark(s.scan)}<div class="grow"><a class="host" href="/sites/${s.id}">${s.host}</a><span class="muted">${!s.verified_at ? '所有確認が必要です' : s.scan ? html`最新の診断: ${when(s.scan.created_at)} ${STATUS[s.scan.status]}` : 'まだ診断していません'}</span></div>${s.guard && html`<a class="side" href="/sites/${s.id}/guard">防御 ${pill(guardState(s))}</a>`}</li>`)}</ul>`
     : html`<p class="empty">まだサイトがありません。上の欄にドメイン名を入力して追加してください。</p>`}`, user);
 
-const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">サイト一覧</a></p><h1 class="host">${s.host}</h1>${s.guard && html`<nav class="tabs"><a href="/sites/${s.id}" ${tab === 'scan' && html`aria-current="page"`}>診断</a><a href="/sites/${s.id}/guard" ${tab === 'guard' && html`aria-current="page"`}>防御</a></nav>`}`;
+const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">← サイト一覧</a></p><h1 class="host">${s.host}</h1>${s.guard && html`<nav class="tabs"><a href="/sites/${s.id}" ${tab === 'scan' && html`aria-current="page"`}>診断</a><a href="/sites/${s.id}/guard" ${tab === 'guard' && html`aria-current="page"`}>防御</a></nav>`}`;
 
 export const site = (user, s, scans, { error } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
 ${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="actionbar"><p>診断には数十秒かかることがあります。サイトの内容は変更しません。</p><button class="button">診断を始める</button></form>

@@ -20,7 +20,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
 
   app.use((req, res, next) => {
     res.set({
-      'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin',
       ...(secure ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
     });
