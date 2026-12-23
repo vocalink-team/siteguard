@@ -12,7 +12,7 @@ export const LIMITS = { sites: 10, scansPerDay: 20, eventsPerSite: 5000, concurr
 export const GUARD_DEFAULTS = { mode: 'monitor', rateLimit: 300, loginLimit: 10, loginPaths: ['/login', '/signin', '/wp-login.php'], blockedIps: [] };
 const RULES = ['sqli', 'xss', 'traversal', 'command', 'jndi', 'probe', 'scanner', 'rate', 'login', 'blocklist', 'ban'];
 
-export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '' }) {
+export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', oidc = null }) {
   const app = express(), secure = publicUrl.startsWith('https:'), origin = new URL(publicUrl).origin;
   const COOKIE = secure ? '__Host-sg' : 'sg';
   app.disable('x-powered-by');
@@ -72,10 +72,74 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   const field = (req, n) => (typeof req.body?.[n] === 'string' ? req.body[n] : '');
 
   app.get('/', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.landing(guard))));
+  const loginIp = new Limiter(30, 15 * 60e3), loginAccount = new Limiter(10, 15 * 60e3), registerIp = new Limiter(10, 3600e3);
+  const inviteOk = (req) => !inviteCode || sha256(field(req, 'invite').trim()) === sha256(inviteCode);
+  if (oidc) vocalinkLogin(); else passwordLogin();
+
+  function vocalinkLogin() {
+    const LOGIN = secure ? '__Host-sg-login' : 'sg-login', loginCookie = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
+    const page = (res, status, extra) => res.status(status).send(v.vocalinkForm({ invite: Boolean(inviteCode), ...extra }));
+    // ログインを始めたブラウザーだけが完了できるよう、stateをCookieとも照合する
+    const begin = (res, mayRegister) => {
+      const state = randomToken(), nonce = randomToken(), verifier = randomToken();
+      db.prepare('DELETE FROM logins WHERE expires_at < ?').run(Date.now());
+      db.prepare('INSERT INTO logins VALUES (?,?,?,?,?)').run(sha256(state), verifier, nonce, mayRegister ? 1 : 0, Date.now() + 15 * 60e3);
+      res.cookie(LOGIN, state, { ...loginCookie, maxAge: 15 * 60e3 });
+      return oidc.authorizeUrl({ state, nonce, verifier });
+    };
+    app.get('/login', (req, res) => (req.user ? res.redirect('/sites') : page(res, 200, { kind: 'login' })));
+    app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : page(res, 200, { kind: 'register' })));
+    app.get('/auth/start', (req, res) => {
+      if (!loginIp.take(req.ip)) return page(res, 429, { kind: 'login', error: '試行回数が多すぎます。15分ほど待ってからお試しください。' });
+      res.redirect(303, begin(res, false));
+    });
+    app.post('/register', (req, res) => {
+      if (!registerIp.take(req.ip)) return page(res, 429, { kind: 'register', error: '登録の試行回数が多すぎます。1時間ほど待ってからお試しください。' });
+      if (!inviteOk(req)) return page(res, 403, { kind: 'register', error: '招待コードが違います。' });
+      if (field(req, 'agree') !== 'yes') return page(res, 400, { kind: 'register', error: '管理権限のあるサイトだけを登録することに同意してください。' });
+      // フォーム送信からの外部転送はCSP(form-action)で止まるため、画面を1枚はさんで移動する
+      const url = begin(res, true);
+      res.set('Refresh', `0; url=${url}`).send(v.goVocalink(url));
+    });
+    app.get('/auth/callback', async (req, res) => {
+      const q = (n) => (typeof req.query[n] === 'string' ? req.query[n] : ''), fail = (c, error, kind = 'login') => page(res, c, { kind, error });
+      const state = q('state'), cookie = new RegExp(`(?:^|;\\s*)${LOGIN}=([\\w-]+)`).exec(req.get('cookie') ?? '')?.[1];
+      res.clearCookie(LOGIN, loginCookie);
+      const retry = 'ログインの受付期限が切れたか、別の画面で始めたログインです。もう一度お試しください。';
+      if (!state || state !== cookie) return fail(400, retry);
+      const l = db.prepare('DELETE FROM logins WHERE id = ? RETURNING *').get(sha256(state));
+      if (!l || l.expires_at < Date.now()) return fail(400, retry);
+      if (!q('code')) return fail(400, q('error') === 'access_denied' ? 'ログインをキャンセルしました。' : 'VOCALINK ACCOUNTでログインできませんでした。もう一度お試しください。');
+      let c;
+      try { c = await oidc.exchange({ code: q('code'), verifier: l.verifier, nonce: l.nonce }); } catch (e) {
+        console.error('vocalink login:', e.message);
+        return fail(502, 'VOCALINK ACCOUNTとの通信に失敗しました。時間をおいてもう一度お試しください。');
+      }
+      const email = typeof c.email === 'string' ? c.email.trim().toLowerCase() : '';
+      if (!email || c.email_verified !== true) return fail(403, 'VOCALINK ACCOUNTのメールアドレスが確認されていません。確認を済ませてからお試しください。');
+      let u = db.prepare('SELECT * FROM users WHERE vocalink_id = ?').get(c.sub);
+      if (u) db.prepare('UPDATE OR IGNORE users SET email = ? WHERE id = ?').run(email, u.id);
+      else {
+        u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+        if (u?.vocalink_id) return fail(409, 'このメールアドレスは、別のVOCALINK ACCOUNTで登録されています。管理者に連絡してください。');
+        if (u) {
+          // 以前のパスワード登録を引き継ぐ。メールを確認していない時期の登録なので、古いログインはすべて切る
+          db.prepare("UPDATE users SET vocalink_id = ?, password = '' WHERE id = ?").run(c.sub, u.id);
+          db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+        } else {
+          if (!l.may_register) return fail(403, inviteCode ? 'はじめて使う方は、招待コードを入力して登録してください。' : 'はじめて使う方は、内容を確認して登録してください。', 'register');
+          u = { id: Number(db.prepare("INSERT INTO users (email, password, created_at, vocalink_id) VALUES (?,'',?,?)").run(email, Date.now(), c.sub).lastInsertRowid) };
+        }
+      }
+      endSession(db, req.token);
+      setCookie(res, createSession(db, u.id)); res.redirect(303, '/sites');
+    });
+  }
+
+  // VOCALINK ACCOUNTとの連携を設定していない場合(開発時など)だけ使う
+  function passwordLogin() {
   app.get('/login', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('login'))));
   app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('register', { invite: Boolean(inviteCode) }))));
-
-  const loginIp = new Limiter(30, 15 * 60e3), loginAccount = new Limiter(10, 15 * 60e3), registerIp = new Limiter(10, 3600e3);
   app.post('/login', async (req, res) => {
     const email = field(req, 'email').trim().toLowerCase(), pw = field(req, 'password').slice(0, 200);
     if (!loginIp.take(req.ip) || !loginAccount.take(`${req.ip}|${email}`)) return res.status(429).send(v.authForm('login', { email, error: '試行回数が多すぎます。15分ほど待ってからお試しください。' }));
@@ -87,7 +151,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     const email = field(req, 'email').trim().toLowerCase(), pw = field(req, 'password');
     const fail = (c, error) => res.status(c).send(v.authForm('register', { email, error, invite: Boolean(inviteCode) }));
     if (!registerIp.take(req.ip)) return fail(429, '登録の試行回数が多すぎます。1時間ほど待ってからお試しください。');
-    if (inviteCode && sha256(field(req, 'invite').trim()) !== sha256(inviteCode)) return fail(403, '招待コードが違います。');
+    if (!inviteOk(req)) return fail(403, '招待コードが違います。');
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, 'メールアドレスの形式を確認してください。');
     if (pw.length < 12 || pw.length > 200) return fail(400, 'パスワードは12文字以上200文字以内にしてください。');
     if (field(req, 'agree') !== 'yes') return fail(400, '管理権限のあるサイトだけを登録することに同意してください。');
@@ -96,7 +160,27 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     if (!r.changes) return fail(409, 'このメールアドレスでは登録できません。登録済みの場合はログインしてください。');
     setCookie(res, createSession(db, Number(r.lastInsertRowid))); res.redirect(303, '/sites');
   });
+  }
   app.post('/logout', (req, res) => { endSession(db, req.token); res.clearCookie(COOKIE, { path: '/', secure, httpOnly: true, sameSite: 'lax' }); res.redirect(303, '/'); });
+
+  // ---- 退会 ----
+  const deleteLimit = new Limiter(10, 15 * 60e3);
+  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error });
+  app.get('/account', (req, res) => (req.user ? res.send(accountPage(req)) : res.redirect('/login')));
+  app.post('/account/delete', async (req, res) => {
+    if (!req.user) return res.redirect(303, '/login');
+    if (!deleteLimit.take(req.user.id)) return res.status(429).send(accountPage(req, '試行回数が多すぎます。15分ほど待ってからお試しください。'));
+    if (field(req, 'email').trim().toLowerCase() !== req.user.email) return res.status(400).send(accountPage(req, 'メールアドレスが一致しません。退会していません。'));
+    if (!oidc) {
+      const { password } = db.prepare('SELECT password FROM users WHERE id = ?').get(req.user.id);
+      if (!(await verifyPassword(field(req, 'password').slice(0, 200), password))) return res.status(403).send(accountPage(req, 'パスワードが違います。退会していません。'));
+    }
+    // サイト、診断結果、ログイン情報もまとめて消える(ON DELETE CASCADE)
+    db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    res.clearCookie(COOKIE, { path: '/', secure, httpOnly: true, sameSite: 'lax' });
+    res.send(v.deleted(Boolean(oidc)));
+  });
 
   app.use('/sites', (req, res, next) => (req.user ? next() : res.redirect(303, '/login')));
   const lastScan = db.prepare('SELECT * FROM scans WHERE site_id = ? ORDER BY id DESC LIMIT 1');

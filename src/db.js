@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 export function openDb(path) {
   const db = new DatabaseSync(path);
   db.exec(`
-    PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sites (
@@ -20,12 +20,19 @@ export function openDb(path) {
       ip TEXT, method TEXT, path TEXT, rule TEXT NOT NULL, location TEXT, action TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS events_site ON events (site_id, at);
   `);
+  // 以前の版で作られたデータベースにも列を足す
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'vocalink_id')) db.exec('ALTER TABLE users ADD COLUMN vocalink_id TEXT');
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_vocalink ON users (vocalink_id);
+    CREATE TABLE IF NOT EXISTS logins (id TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce TEXT NOT NULL, may_register INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+  `);
   db.prepare("UPDATE scans SET status='failed', error='サーバーの再起動により中断しました', finished_at=? WHERE status IN ('queued','running')").run(Date.now());
   return db;
 }
 
 export function cleanup(db, now = Date.now()) {
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+  db.prepare('DELETE FROM logins WHERE expires_at < ?').run(now);
   db.prepare('DELETE FROM events WHERE at < ?').run(now - 30 * 864e5);
   db.prepare('DELETE FROM scan_usage WHERE at < ?').run(now - 864e5);
 }

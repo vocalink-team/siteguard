@@ -12,7 +12,7 @@ export async function hashPassword(pw) {
 const dummy = hashPassword(randomToken());
 /** storedがなくても同じ時間をかけ、登録の有無を応答時間から推測されないようにする */
 export async function verifyPassword(pw, stored) {
-  const [salt, hash] = (stored ?? await dummy).split(':').map((x) => Buffer.from(x, 'base64'));
+  const [salt, hash] = (stored || await dummy).split(':').map((x) => Buffer.from(x, 'base64'));
   return crypto.timingSafeEqual(await scrypt(pw, salt, 32, P), hash) && Boolean(stored);
 }
 

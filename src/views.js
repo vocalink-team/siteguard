@@ -1,4 +1,5 @@
 import { FILE_PATH, TXT_PREFIX } from './verify.js';
+import { ACCOUNT_URL } from './oidc.js';
 
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -14,7 +15,7 @@ const STATUS = { queued: '順番待ち', running: '診断中', done: '完了', f
 function layout(title, body, user) {
   return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | SiteGuard</title><link rel="stylesheet" href="/style.css"></head>
 <body><header class="top"><a class="brand" href="/">SiteGuard</a>${user
-    ? html`<nav><a href="/sites">サイト一覧</a><span class="email">${user.email}</span><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
+    ? html`<nav><a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
     : html`<nav><a href="/login">ログイン</a><a href="/register">新規登録</a></nav>`}</header><main>${body}</main></body></html>`.toString();
 }
 const alert = (m) => m && html`<p class="alert" role="alert">${m}</p>`;
@@ -33,10 +34,29 @@ export const authForm = (kind, { email = '', error, invite } = {}) => {
 <label>メールアドレス<input type="email" name="email" value="${email}" required autocomplete="username" maxlength="254"></label>
 <label>パスワード${reg && html`<small>12文字以上</small>`}<input type="password" name="password" required ${reg && html`minlength="12"`} maxlength="200" autocomplete="${reg ? 'new-password' : 'current-password'}"></label>
 ${reg && invite && html`<label>招待コード<input name="invite" required maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}
-${reg && html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>`}
+${reg && AGREE}
 <button class="button">${reg ? '登録する' : 'ログインする'}</button></form>
 <p>${reg ? html`登録済みの方は<a href="/login">ログイン</a>` : html`はじめての方は<a href="/register">新規登録</a>`}</p></div>`);
 };
+
+const AGREE = html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>`;
+export const vocalinkForm = ({ kind, invite, error }) => {
+  const reg = kind === 'register', t = reg ? '新規登録' : 'ログイン';
+  return layout(t, html`<div class="narrow"><h1>${t}</h1>${alert(error)}
+${reg ? html`<p>SiteGuardは、VOCALINK ACCOUNTで利用します。お持ちでない方は、次の画面で作成できます。</p><form method="post" action="/register" class="stack">
+${invite && html`<label>招待コード<input name="invite" required maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}${AGREE}
+<button class="button">VOCALINK ACCOUNTで登録する</button></form><p>登録済みの方は<a href="/login">ログイン</a></p>`
+    : html`<p><a class="button" href="/auth/start">VOCALINK ACCOUNTでログイン</a></p><p>パスワードを忘れた方は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で再設定できます。</p><p>はじめての方は<a href="/register">新規登録</a></p>`}</div>`);
+};
+export const goVocalink = (url) => layout('移動しています', html`<div class="narrow"><h1>VOCALINK ACCOUNTに移動します</h1><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
+export const account = (user, { vocalink, error }) => layout('アカウント', html`<div class="narrow"><h1>アカウント</h1>${alert(error)}
+<dl class="options-dl"><dt>メールアドレス</dt><dd class="host">${user.email}</dd></dl>
+${vocalink && html`<p>メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
+<h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
+<form method="post" action="/account/delete" class="stack"><label>確認のため、メールアドレスを入力してください<input type="email" name="email" required autocomplete="off" maxlength="254"></label>
+${!vocalink && html`<label>パスワード<input type="password" name="password" required autocomplete="current-password" maxlength="200"></label>`}
+<button class="button red">退会してデータを削除する</button></form></div>`, user);
+export const deleted = (vocalink) => layout('退会しました', html`<h1>退会しました</h1><p>登録したサイトと診断結果を削除しました。</p>${vocalink && html`<p><a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>の「連携中のサービス」で、SiteGuardとの連携も解除できます。</p>`}<p><a href="/">トップへ戻る</a></p>`);
 
 const gradeMark = (s) => (s?.status === 'done' ? html`<span class="grade g${s.grade}">${s.grade}</span>` : html`<span class="grade none">–</span>`);
 const guardState = (s) => (!s.guard_seen_at ? ['off', '未設置'] : Date.now() - s.guard_seen_at > 5 * 60e3 ? ['warn', '通信なし'] : s.config?.mode === 'block' ? ['ok', '遮断中'] : ['mon', '記録のみ']);

@@ -23,6 +23,7 @@ npm start
 | `PORT` / `HOST` | 待ち受け先 | `3000` / `127.0.0.1` |
 | `TRUST_PROXY` | 手前にあるプロキシの台数 | `0` |
 | `INVITE_CODE` | 新規登録に必要な招待コード。本番では必須 | なし |
+| `VOCALINK_CLIENT_ID` / `VOCALINK_CLIENT_SECRET` | VOCALINK ACCOUNTでのログイン。未設定なら独自のパスワードログインになる | なし |
 | `OPEN_REGISTRATION` | `yes` で誰でも登録可能にする | なし |
 | `GUARD_ENABLED` | `yes` で防御機能(準備中)を有効にする | なし |
 | `DB_PATH` | データベースの場所 | `data/siteguard.db` |
@@ -61,9 +62,19 @@ TRUST_PROXY=確認ページに出た数
 
 HTTPSを使えない環境では起動しません。データベースと実行待ちの管理は1プロセス前提です。
 
+## VOCALINK ACCOUNTとの連携
+
+1. 公式サイトのSupabaseプロジェクトで Authentication → OAuth Apps を開き、連携先を追加する。
+   - 名前: `SiteGuard` / 種類: Confidential
+   - Redirect URI: `PUBLIC_URLの値/auth/callback`
+2. 表示されたClient IDとClient Secretを、サーバーの環境変数か `.env` に設定して再起動する。リポジトリやチャットには書かない。
+
+以前にパスワードで登録した利用者は、同じメールアドレスのVOCALINK ACCOUNTでログインすると、データを引き継ぎます。パスワードの再設定はVOCALINK ACCOUNTの画面で行います。退会で消えるのはSiteGuardのデータだけです。
+
 ## 構成
 
 - `src/net.js` 外部への通信。内部ネットワークへの接続を防ぐ。診断の通信は必ずここを通す
+- `src/oidc.js` VOCALINK ACCOUNTでのログイン
 - `src/verify.js` ドメインの所有確認
 - `src/scanner/` 診断項目(`checks.js`)と実行手順(`index.js`)
 - `src/app.js` / `src/views.js` 画面とAPI

@@ -7,6 +7,8 @@ services:
       PUBLIC_URL: https://${DOMAIN:?.envにDOMAINを設定してください}
       INVITE_CODE: ${INVITE_CODE:?.envにINVITE_CODEを設定してください}
       TRUST_PROXY: "1"
+      VOCALINK_CLIENT_ID: ${VOCALINK_CLIENT_ID:-}
+      VOCALINK_CLIENT_SECRET: ${VOCALINK_CLIENT_SECRET:-}
     volumes: [siteguard-data:/data]
     read_only: true
     cap_drop: [ALL]
