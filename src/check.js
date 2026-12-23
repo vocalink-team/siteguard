@@ -16,18 +16,31 @@ function countBoot(dir) {
     return n;
   } catch { return 0; }
 }
-const canConnect = (host, port) => new Promise((ok) => {
-  const s = net.connect({ host, port, timeout: 5000 });
-  s.on('connect', () => { s.destroy(); ok(true); }); s.on('error', () => ok(false)); s.on('timeout', () => { s.destroy(); ok(false); });
+// 特定の相手だけの失敗か、全体の制限かを見分けるため、性質の違う相手を試す
+const TARGETS = [['github.com', 443], ['www.google.com', 443], ['www.yahoo.co.jp', 443], ['www.google.com', 80], ['www.yahoo.co.jp', 80], ['1.1.1.1', 443], ['discord.com', 443]];
+const REASON = { ETIMEDOUT: '応答なし', ECONNREFUSED: '拒否', ENOTFOUND: '名前解決に失敗', EAI_AGAIN: '名前解決に失敗', ENETUNREACH: '経路なし', EHOSTUNREACH: '経路なし', EACCES: '禁止', EPERM: '禁止', ECONNRESET: '切断' };
+const connect = (host, port) => new Promise((ok) => {
+  const s = net.connect({ host, port, family: 4 }), end = (r) => { clearTimeout(t); s.destroy(); ok(r); };
+  const t = setTimeout(() => end('ETIMEDOUT'), 6000);
+  s.on('connect', () => end('')); s.on('error', (e) => end(e.code ?? 'ERROR'));
 });
+async function probeAll() {
+  const out = [];
+  for (const [host, port] of TARGETS) out.push({ host, port, error: await connect(host, port) }); // 接続数の制限にかからないよう順番に試す
+  return out;
+}
 const canTxt = () => new dns.Resolver({ timeout: 4000, tries: 1 }).resolveTxt('google.com').then((r) => r.length > 0, () => false);
 
-export function startCheck({ port, host, dir = path.dirname(process.env.DB_PATH ?? 'data/siteguard.db'), probes = { https: () => canConnect('github.com', 443), http: () => canConnect('github.com', 80), txt: canTxt } }) {
+export function startCheck({ port, host, dir = path.dirname(process.env.DB_PATH ?? 'data/siteguard.db'), probes = { connections: probeAll, txt: canTxt } }) {
   const boots = countBoot(dir);
-  // 閲覧のたびに外部へ通信しないよう、起動時に1回だけ調べる
-  const results = Promise.all([probes.https(), probes.http(), probes.txt()]);
+  // 閲覧のたびに外部へ通信しないよう、結果を30秒間使い回す
+  let results, at = 0;
+  const probe = () => { if (!results || Date.now() - at > 30_000) { at = Date.now(); results = Promise.all([probes.connections(), probes.txt()]); } return results; };
+  probe();
   const server = http.createServer(async (req, res) => {
-    const [out443, out80, txt] = await results;
+    const [conns, txt] = await probe();
+    const open = (port) => conns.some((c) => c.port === port && !c.error && c.host !== 'discord.com');
+    const proxy = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'].some((n) => process.env[n] || process.env[n.toLowerCase()]);
     const h = req.headers, proto = String(h['x-forwarded-proto'] ?? '').split(',')[0].trim();
     const secure = proto === 'https' || /"scheme":"https"/.test(h['cf-visitor'] ?? '');
     const name = String(h.host ?? '').replace(/:\d+$/, ''), domain = /[a-z]/i.test(name) && !name.startsWith('[') && name !== 'localhost';
@@ -35,7 +48,9 @@ export function startCheck({ port, host, dir = path.dirname(process.env.DB_PATH 
     const rows = [
       [true, 'Node.jsのバージョン', process.versions.node],
       [boots > 1 ? true : boots ? null : false, 'データの保存', boots > 1 ? `再起動後も残っています(起動${boots}回目)` : boots ? '書き込めました。サーバーを再起動し、このページを開き直してください' : '書き込めません'],
-      [out443 && out80, '診断のための外部通信', `443番: ${out443 ? '可' : '不可'} / 80番: ${out80 ? '可' : '不可'}`],
+      [open(443) && open(80), '診断のための外部通信', `443番: ${open(443) ? '可' : '不可'} / 80番: ${open(80) ? '可' : '不可'}`],
+      ...conns.map((c) => [c.error ? false : true, `${c.host}:${c.port}`, c.error ? `${REASON[c.error] ?? '失敗'} (${c.error})` : '接続できました']),
+      [null, 'プロキシの指定', proxy ? 'あり' : 'なし'],
       [txt, 'DNSの問い合わせ', txt ? '可' : '不可(DNSでの所有確認とメール設定の診断が使えません)'],
       [domain, 'ドメイン名でのアクセス', domain ? name : 'ドメイン名ではなくIPアドレスなどで開いています'],
       [secure, 'HTTPSでのアクセス', secure ? '可' : 'HTTPSを確認できません。アドレスがhttps://で始まる場合は、その旨を伝えてください'],
