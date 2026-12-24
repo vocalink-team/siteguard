@@ -74,11 +74,23 @@ export async function scan(net, host, { guardKeyHash, mayVisit = async () => fal
   }
   if (errors) findings.push(f('incomplete', 'info', '公開ファイルの検査が一部完了しなかった', `${errors}件の確認で応答がありませんでした。${errors >= 3 ? '残りの確認は中止しました。' : ''}`, '時間をおいて再度診断します。', failed.join('\n')));
 
-  // メールの成りすまし対策
-  const [spf, dmarc] = await Promise.all([net.getTxt(bare(host)), net.getTxt(`_dmarc.${bare(host)}`)]);
-  if (spf && !spf.some((r) => /^v=spf1/i.test(r))) findings.push(f('spf', 'low', 'SPFレコードがない', 'このドメインを装った迷惑メールを見分けにくくなります。', 'メールを送らないドメインなら、TXTレコードに「v=spf1 -all」を設定します。送る場合はメール事業者の指定に従います。'));
-  const policy = dmarc?.find((r) => /^v=DMARC1/i.test(r));
-  if (dmarc && !policy) findings.push(f('dmarc', 'low', 'DMARCレコードがない', '成りすましメールの扱いを受信側に指示できていません。', `_dmarc.${bare(host)} のTXTレコードに「v=DMARC1; p=none; rua=mailto:受信用アドレス」を設定し、様子を見て厳しくします。サブドメインの場合は親ドメインの設定が適用されることがあります。`));
+  // メールの成りすまし対策。DMARCは、自分になければ親ドメインの設定が適用される
+  const mail = bare(host), isDmarc = (r) => /^v=DMARC1/i.test(r);
+  async function findDmarc() {
+    for (let d = mail; d.includes('.'); d = d.slice(d.indexOf('.') + 1)) {
+      const rows = await net.getTxt(`_dmarc.${d}`);
+      if (!rows) return null; // DNSの障害。未設定とは判断しない
+      if (rows.some(isDmarc)) return d;
+    }
+    return '';
+  }
+  const [spf, dmarc] = await Promise.all([net.getTxt(mail), findDmarc()]);
+  // サブドメインはCNAMEのことが多く、その場合はSPFを追加できない。親のDMARCで守られていれば参考情報にとどめる
+  const inherited = Boolean(dmarc) && dmarc !== mail;
+  if (spf && !spf.some((r) => /^v=spf1/i.test(r))) findings.push(inherited
+    ? f('spf', 'info', 'サブドメインにSPFレコードがない', `このサブドメインには、親ドメイン ${dmarc} のDMARCの設定が適用されます。`, `メールを送らないサブドメインなら、急いで対応する必要はありません。CNAMEを設定している名前には、SPFのTXTレコードを追加できません。成りすましを防ぐには、${dmarc} のDMARCを段階的に厳しくします。`)
+    : f('spf', 'low', 'SPFレコードがない', 'このドメインを装った迷惑メールを見分けにくくなります。', 'メールを送らないドメインなら、TXTレコードに「v=spf1 -all」を設定します。送る場合はメール事業者の指定に従います。'));
+  if (dmarc === '') findings.push(f('dmarc', 'low', 'DMARCレコードがない', '成りすましメールの扱いを受信側に指示できていません。', `_dmarc.${mail} のTXTレコードに「v=DMARC1; p=none; rua=mailto:受信用アドレス」を設定し、様子を見て厳しくします。`));
 
   const order = Object.keys(PENALTY);
   findings.sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));

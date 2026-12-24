@@ -130,7 +130,11 @@ test('HTTPSサイトの証明書、暗号化方式、ヘッダー、CORSを調�
   }, async (n) => (n.startsWith('_dmarc') ? [['v=DMARC1; p=reject']] : [['v=spf1 -all']]));
   assert.deepEqual(good.sort(), ['cert-expiring', 'cert-invalid']);
   const down = await ids({}, (q, r) => r.end('ok'), async () => { throw Object.assign(new Error(), { code: 'ETIMEOUT' }); });
-  assert.ok(!down.includes('spf'), 'DNS障害を未設定と報告しない');
+  assert.ok(!down.includes('spf') && !down.includes('dmarc'), 'DNS障害を未設定と報告しない');
+  const parent = await ids({}, (q, r) => r.end('ok'), async (n) => { if (n === '_dmarc.siteguard.dev') return [['v=DMARC1; p=none']]; return noTxt(); });
+  assert.ok(!parent.includes('dmarc') && parent.includes('spf'), '親ドメインのDMARCを見る');
+  const flaky = await ids({}, (q, r) => r.end('ok'), async (n) => { if (n === '_dmarc.siteguard.dev') throw Object.assign(new Error(), { code: 'ETIMEOUT' }); return noTxt(); });
+  assert.ok(!flaky.includes('dmarc'), '親のDNS障害も未設定と報告しない');
 });
 
 test('範囲外のホストへの転送は追わない', async (t) => {
