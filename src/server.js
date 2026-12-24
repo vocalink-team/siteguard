@@ -39,7 +39,10 @@ if (oidc) {
   const old = db.prepare('SELECT COUNT(*) n FROM users WHERE vocalink_id IS NULL').get().n;
   if (old) console.log(`VOCALINK ACCOUNTと連携していない以前の登録が${old}件あり、メールアドレスが残っています`);
 }
-const app = createApp({ db, publicUrl, notify: createDiscord({ proxy }), oidc, admins, net: createNet({ proxy }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) });
+// 契約しているサーバーの制限(1分に約60件)を超えないようにする。ログインや通知の分を残して40件
+const perMinute = Number(process.env.OUTBOUND_PER_MINUTE?.trim() || 40);
+if (!Number.isInteger(perMinute) || perMinute < 0) { console.error('OUTBOUND_PER_MINUTEは0以上の整数で設定してください。'); process.exit(1); }
+const app = createApp({ db, publicUrl, notify: createDiscord({ proxy }), oidc, admins, net: createNet({ proxy, perMinute }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) });
 setInterval(() => { try { app.locals.runDue(); } catch (e) { console.error('定期診断:', e); } }, 60e3).unref();
 app.listen(port, host, (e) => {
   if (e) throw e;

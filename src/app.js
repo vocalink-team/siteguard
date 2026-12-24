@@ -328,11 +328,20 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     db.prepare("UPDATE scans SET status = 'running' WHERE id = ?").run(id);
     try {
       // 所有者が変わっている場合があるので、診断のたびに確認し直す
-      if (!(await verifyOwnership(outbound, site.host, site.token))) {
+      const how = await verifyOwnership(outbound, site.host, site.token);
+      if (!how) {
         db.prepare('UPDATE sites SET verified_at = NULL WHERE id = ?').run(site.id);
         throw new Error('所有確認用の文字列が見つからないため、診断を中止しました。所有確認をやり直してください。');
       }
-      const r = await scan(outbound, site.host, { guardKeyHash: site.guard_key_hash });
+      const r = await scan(outbound, site.host, {
+        guardKeyHash: site.guard_key_hash,
+        // DNSで確認したドメインは、そのwwwも同じ管理者とみなす。それ以外は、転送先も本人が登録して確認済みのときだけ追う
+        mayVisit: async (h) => {
+          if (how === 'dns' && h === `www.${site.host}`) return true;
+          const other = db.prepare('SELECT host, token FROM sites WHERE user_id = ? AND host = ? AND verified_at IS NOT NULL').get(site.user_id, h);
+          return Boolean(other && await verifyOwnership(outbound, other.host, other.token));
+        },
+      });
       db.prepare("UPDATE scans SET status='done', score=?, grade=?, findings=?, finished_at=? WHERE id=?").run(r.score, r.grade, JSON.stringify(r.findings), Date.now(), id);
     } catch (e) {
       db.prepare("UPDATE scans SET status='failed', error=?, finished_at=? WHERE id=?").run(String(e.message).slice(0, 300), Date.now(), id);

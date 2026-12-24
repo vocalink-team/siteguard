@@ -76,7 +76,7 @@ const userName = (u) => u.vocalink_id ?? u.email;
 export const account = (user, { vocalink, error, sites, scans, webhook, webhookError }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
 <dl class="options-dl"><dt>${vocalink ? '利用者番号' : 'メールアドレス'}</dt><dd class="host">${userName(user)}</dd></dl>
 ${vocalink && html`<p>SiteGuardは、メールアドレスを受け取らず、この番号だけで利用者を見分けます。メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
-</div>${planPanel(user, sites, scans)}${webhookPanel(user, webhook, webhookError)}<section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
+</div>${planPanel(user, sites, scans)}${webhookPanel(user, webhook, webhookError)}<section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。サーバー会社のバックアップには、その後もしばらく残ることがあります。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
 <form method="post" action="/account/delete" class="stack"><label>確認のため、「退会」と入力してください<input name="confirm" required autocomplete="off" maxlength="20"></label>
 ${!vocalink && html`<label>パスワード<input type="password" name="password" required autocomplete="current-password" maxlength="200"></label>`}
 <button class="button red">退会してデータを削除する</button></form></section>`, user);

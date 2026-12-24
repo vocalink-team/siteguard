@@ -14,20 +14,23 @@ const TEST_ORIGIN = 'https://siteguard-origin-check.invalid';
 /** 自社の防御プログラムに診断を遮断されないための署名。キーのハッシュを鍵に使う */
 export const scanSignature = (keyHash, host, now = Date.now()) => `${now}.${crypto.createHmac('sha256', keyHash).update(`${now}.${host}`).digest('hex')}`;
 
-export async function scan(net, host, { guardKeyHash } = {}) {
+/** mayVisit: www有無だけが違うホストへの転送を追ってよいか(所有確認が済んでいるか)を答える関数 */
+export async function scan(net, host, { guardKeyHash, mayVisit = async () => false } = {}) {
   const findings = [];
   const headersFor = (h) => (h === host && guardKeyHash ? { 'x-siteguard-scan': scanSignature(guardKeyHash, host) } : {});
   const get = (url, extra = {}, maxBytes) => net.request(url, { headers: { ...headersFor(new URL(url).hostname), ...extra }, ...(maxBytes ? { maxBytes } : {}) });
   const attempt = (p) => p.then((v) => [v, null], (e) => [null, e]);
 
-  // 同じサイト(www有無の違いまで)の中だけ転送を追う
+  // 転送は、所有確認が済んだホストの中だけ追う。確認できていないサイトには一切アクセスしない
+  const visits = new Map([[host, true]]);
+  const allowed = (h) => { if (!visits.has(h)) visits.set(h, bare(h) === bare(host) && mayVisit(h)); return visits.get(h); };
   async function follow(start, extra) {
     let url = start;
     for (let i = 0; i < 6; i++) {
       const r = await get(url, extra);
       if (![301, 302, 303, 307, 308].includes(r.status) || !r.headers.location) return { res: r };
       let next; try { next = new URL(r.headers.location, url); } catch { return { res: r }; }
-      if (bare(next.hostname) !== bare(host) || next.port || !/^https?:$/.test(next.protocol)) return { res: r, external: next.origin };
+      if (next.port || !/^https?:$/.test(next.protocol) || !(await allowed(next.hostname))) return { res: r, external: next.origin };
       url = next.href;
     }
     throw new Error('転送が繰り返されています');
@@ -49,7 +52,7 @@ export async function scan(net, host, { guardKeyHash } = {}) {
   }
 
   const main = secure ?? plain;
-  if (main.external) findings.push(f('external', 'info', '別のサイトへ転送されている', '転送先は所有確認の範囲外なので検査していません。', '転送先も検査したい場合は、別のサイトとして登録します。', main.external));
+  if (main.external) findings.push(f('external', 'info', '別のサイトへ転送されている', '転送先は所有確認が済んでいないため、検査していません。点数には、転送先のページの状態が含まれていません。', '転送先もご自身のサイトなら、そのサイトを登録して所有確認をします。', main.external));
   else {
     const finalHost = new URL(main.res.url).hostname;
     if (finalHost !== host) findings.push(f('other-host', 'info', `${finalHost} へ転送されている`, `公開ファイルの検査は、所有確認が済んだ ${host} だけで行いました。`, `${finalHost} も登録して検査してください。`));

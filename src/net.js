@@ -81,7 +81,18 @@ export function openTunnel(proxy, host, port, signal) {
 }
 
 /** allowPrivate / resolve / ports はテストとデモ専用。環境変数からは変更できない */
-export function createNet({ allowPrivate = false, resolve, ports = { http: 80, https: 443 }, resolveTxt, timeout = 10_000, proxy = null } = {}) {
+export function createNet({ allowPrivate = false, resolve, ports = { http: 80, https: 443 }, resolveTxt, timeout = 10_000, proxy = null, perMinute = 0, windowMs = 60_000 } = {}) {
+  // 新しい接続の数を、どの1分間でもperMinute件までに抑える(0は無制限)。超えた分は、空くまで順番に待つ
+  const opened = []; let turn = Promise.resolve();
+  const slot = () => (turn = turn.then(async () => {
+    if (!perMinute) return;
+    while (opened.length >= perMinute) {
+      const wait = opened[0] + windowMs - Date.now();
+      if (wait > 0) await new Promise((ok) => setTimeout(ok, wait)); else opened.shift();
+    }
+    opened.push(Date.now());
+  }));
+
   const lookupAll = resolve ?? (async (h) => (await dns.lookup(h, { all: true })).map((r) => r.address));
 
   async function pin(host) {
@@ -97,7 +108,8 @@ export function createNet({ allowPrivate = false, resolve, ports = { http: 80, h
     const u = new URL(url);
     if (!['http:', 'https:'].includes(u.protocol) || u.port) throw new NetError('許可されていないURLです');
     const secure = u.protocol === 'https:';
-    const ip = await pin(u.hostname), signal = AbortSignal.timeout(timeout), port = secure ? ports.https : ports.http;
+    const ip = await pin(u.hostname); await slot();
+    const signal = AbortSignal.timeout(timeout), port = secure ? ports.https : ports.http;
     // 中継時も検査済みのIPアドレスを指定する(名前で渡すと、中継側で別のIPに解決されるおそれがある)
     const raw = proxy && await openTunnel(proxy, ip, port, signal);
     const tlsOptions = { servername: u.hostname, rejectUnauthorized: false }; // 証明書の異常はtlsProbeで別に報告する。秘密情報は送らない
@@ -122,7 +134,7 @@ export function createNet({ allowPrivate = false, resolve, ports = { http: 80, h
   }
 
   async function tlsProbe(host, options = {}) {
-    const ip = await pin(host);
+    const ip = await pin(host); await slot();
     const raw = proxy && await openTunnel(proxy, ip, ports.https, AbortSignal.timeout(timeout));
     return new Promise((ok, ng) => {
       let s;
