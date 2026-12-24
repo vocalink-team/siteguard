@@ -135,7 +135,7 @@ test('プランごとの上限と、管理者だけのプラン切り替え', as
   // 管理者以外には管理画面が存在しない
   assert.equal((await c('/admin')).status, 404); assert.equal((await c('/admin/users/1/plan', { plan: 'paid' })).status, 404); assert.equal((await s.client()('/admin')).status, 404);
   assert.doesNotMatch((await c('/sites')).text, /\/admin/);
-  assert.match((await boss('/admin')).text, /<b class="host">u1</);
+  assert.match((await boss('/admin')).text, /href="\/admin\/users\/1">u1</);
   assert.equal((await boss('/admin/users/1/plan', { plan: 'constructor' })).status, 400);
   assert.equal((await boss('/admin/users/1/plan', { plan: 'paid' })).status, 303);
   assert.match((await c('/account')).text, /有料プラン/);
@@ -158,4 +158,30 @@ test('管理者の設定の書き方の違いを吸収し、状態をログで�
   assert.match(adminStatus(db, a, null), /連携が設定/); assert.match(adminStatus(db, a, {}), /まだいません/);
   db.prepare("INSERT INTO users (email,password,created_at,vocalink_id) VALUES ('vocalink:abc-1','',1,'abc-1')").run();
   assert.match(adminStatus(db, a, {}), /1人/);
+});
+test('管理者は利用者を検索、停止、削除できる', async (t) => {
+  const s = await setup(t, { admins: parseList('boss') }), c = s.client(), boss = s.client(), n = (x) => s.db.prepare(`SELECT COUNT(*) n FROM ${x}`).get().n;
+  await c.register(); await c('/sites', { host: 'shop.siteguard.dev' });
+  s.db.prepare("INSERT INTO scans (site_id,status,score,grade,findings,created_at) VALUES (1,'done',10,'F',?,?)").run(JSON.stringify([{ severity: 'high', title: 'ひみつの弱点' }]), Date.now());
+  s.db.prepare("INSERT INTO scans (site_id,status,error,created_at) VALUES (1,'failed','接続できませんでした',?)").run(Date.now());
+  s.idp.user = { sub: 'boss' }; await boss.register();
+  // 管理者以外は、どの操作も存在しない扱い
+  for (const p of ['plan', 'memo', 'suspend', 'delete']) assert.equal((await c(`/admin/users/2/${p}`, { suspended: 1, confirm: '削除' })).status, 404, p);
+  assert.equal((await c('/admin/users/1')).status, 404);
+  const top = await boss('/admin'); assert.match(top.text, /接続できませんでした/); assert.match(top.text, /失敗 1回/);
+  const one = await boss('/admin/users/1'); assert.match(one.text, /shop\.siteguard\.dev/);
+  assert.doesNotMatch(top.text + one.text, /ひみつの弱点/, '診断結果は管理者にも見せない');
+  await boss('/admin/users/1/memo', { memo: '<b>テスト店</b>' });
+  assert.match((await boss('/admin?q=%E3%83%86%E3%82%B9%E3%83%88')).text, /&#60;b&#62;テスト店/); assert.match((await boss('/admin?q=%25')).text, /一致する利用者はいません/);
+  assert.equal((await boss('/admin/users/99')).status, 404);
+  // 停止するとすぐに使えなくなり、再開するとデータが残っている
+  await boss('/admin/users/1/suspend', { suspended: 1 }); assert.equal((await c('/sites')).loc, '/login');
+  s.idp.user = { sub: 'u1' }; const no = await c.login(); assert.equal(no.status, 403); assert.match(no.text, /利用を停止/); assert.equal((await c('/sites')).loc, '/login');
+  await boss('/admin/users/1/suspend', { suspended: 0 }); await c.login(); assert.match((await c('/sites')).text, /shop/);
+  assert.equal((await boss('/admin/users/1/delete', { confirm: 'x' })).status, 400); assert.equal(n('users'), 2);
+  assert.equal((await boss('/admin/users/1/delete', { confirm: '削除' })).loc, '/admin');
+  assert.equal((await c('/sites')).loc, '/login'); assert.deepEqual([n('users'), n('sites'), n('scans')], [1, 0, 0]);
+  // 自分を締め出せない
+  for (const p of ['suspend', 'delete']) assert.equal((await boss(`/admin/users/2/${p}`, { suspended: 1, confirm: '削除' })).status, 403);
+  assert.equal((await boss('/admin')).status, 200);
 });

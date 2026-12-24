@@ -77,9 +77,27 @@ function planPanel(user, sites, scans) {
   const p = planOf(user);
   return html`<section class="panel"><h2>${p.name}</h2><dl class="options-dl plan"><dt>登録サイト</dt><dd>${sites} / ${p.sites}件</dd><dt>24時間以内の診断</dt><dd>${scans} / ${p.scansPerDay}回</dd><dt>診断の履歴</dt><dd>${p.historyText}</dd></dl>${p === PLANS.free && html`<p>有料プランは準備中です。</p>`}</section>`;
 }
-export const admin = (user, list) => layout('利用者の管理', html`${head('Admin', '利用者の管理')}<p>プランを切り替えると、すぐに上限が変わります。無料に戻しても、登録済みのサイトと診断結果は消えません。利用者番号は、本人のアカウント画面に表示されます。</p>
-<ul class="rows users">${list.map((u) => html`<li><div class="grow"><b class="host">${userName(u)}</b>${u.id === user.id && html`<span class="muted">あなた</span>`}<span class="muted">サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name])}
-<form method="post" action="/admin/users/${u.id}/plan"><input type="hidden" name="plan" value="${planOf(u) === PLANS.free ? 'paid' : 'free'}"><button class="button ghost small" aria-label="${userName(u)} を${planOf(u) === PLANS.free ? '有料' : '無料'}プランにする">${planOf(u) === PLANS.free ? '有料にする' : '無料に戻す'}</button></form></li>`)}</ul>`, user);
+const mb = (n) => `${Math.max(1, Math.round(n / 1048576))}MB`;
+const stat = (label, value, note) => html`<div class="card"><p class="muted">${label}</p><p class="value">${value}</p><p class="muted">${note}</p></div>`;
+const planPill = (u) => pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name]);
+export const admin = (user, { q, list, more, stats: s, failures }) => layout('管理者画面', html`${head('Admin', '管理者画面')}
+<div class="stats">${stat('利用者', `${s.users}人`, `有料 ${s.paid}人、無料 ${s.users - s.paid}人`)}${stat('登録サイト', `${s.sites}件`, `所有確認済み ${s.verified}件`)}${stat('24時間の診断', `${s.scans}回`, `失敗 ${s.failed}回、実行中 ${s.active}件`)}${stat('サーバーのメモリ', mb(s.memory), `データ ${mb(s.disk)}、${when(s.since)} に起動`)}</div>
+<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
+${list.length ? html`<ul class="rows users">${list.map((u) => html`<li><div class="grow"><a class="host" href="/admin/users/${u.id}">${u.memo || userName(u)}</a><span class="muted host">${u.memo && html`${userName(u)}<br>`}${u.id === user.id && 'あなた、'}サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${u.suspended === 1 && pill(['warn', '停止中'])}${planPill(u)}</li>`)}</ul>` : html`<p class="empty">一致する利用者はいません。</p>`}
+${more && html`<p class="muted">新しい順に200人まで表示しています。ほかの利用者は検索してください。</p>`}
+<h2>最近の診断の失敗</h2>${failures.length ? html`<ul class="rows">${failures.map((f) => html`<li><div class="grow"><a class="host" href="/admin/users/${f.user_id}">${f.host}</a><span class="muted">${when(f.created_at)} ${f.error}</span></div></li>`)}</ul>` : html`<p class="empty">失敗した診断はありません。</p>`}`, user);
+
+export const adminUser = (user, u, { error, scans, hosts }) => {
+  const p = planOf(u), free = p === PLANS.free;
+  return layout('利用者', html`<p class="crumb"><a href="/admin">← 管理者画面</a></p><h1 class="host">${u.memo || '利用者'}</h1>${alert(error)}
+<p class="state">${planPill(u)}${u.isAdmin && pill(['mon', '管理者'])}${u.suspended === 1 && pill(['warn', '停止中'])}</p>
+<div class="options"><section><h3>利用状況</h3><dl><dt>${u.vocalink_id ? '利用者番号' : 'メールアドレス(以前のパスワード登録)'}</dt><dd class="host">${userName(u)}</dd><dt>登録日時</dt><dd>${when(u.created_at)}</dd><dt>登録サイト</dt><dd>${u.sites} / ${p.sites}件</dd><dt>24時間以内の診断</dt><dd>${scans} / ${p.scansPerDay}回</dd></dl></section>
+<section><h3>プラン</h3><p>切り替えると、すぐに上限が変わります。無料に戻しても、登録済みのサイトと診断結果は消えません。</p><form method="post" action="/admin/users/${u.id}/plan"><input type="hidden" name="plan" value="${free ? 'paid' : 'free'}"><button class="button">${free ? '有料プランにする' : '無料プランに戻す'}</button></form></section></div>
+<h2>メモ</h2><form method="post" action="/admin/users/${u.id}/memo" class="inline"><label>誰かを見分けるための覚え書き<small>管理者だけに見えます。本名や連絡先は書かないでください</small><input name="memo" value="${u.memo}" maxlength="200" autocomplete="off"></label><button class="button ghost">保存する</button></form>
+<h2>登録サイト</h2>${hosts.length ? html`<ul class="rows">${hosts.map((h) => html`<li><span class="grow host">${h.host}</span>${pill(h.verified_at ? ['ok', '確認済み'] : ['off', '未確認'])}</li>`)}</ul><p class="muted">診断結果はサイトの弱点にあたるため、管理者にも表示しません。</p>` : html`<p class="empty">登録しているサイトはありません。</p>`}
+${!u.isAdmin && html`<h2>利用停止</h2><p>${u.suspended ? '今はログインできません。再開すると、以前のデータのまま使えます。' : '停止するとすぐにログアウトさせ、再開するまでログインできなくします。データは残ります。'}</p><form method="post" action="/admin/users/${u.id}/suspend"><input type="hidden" name="suspended" value="${u.suspended ? 0 : 1}"><button class="button ghost">${u.suspended ? '利用を再開する' : '利用を停止する'}</button></form>
+<details class="danger"><summary>この利用者を削除する</summary><p>登録したサイトと診断結果もすべて消え、元に戻せません。VOCALINK ACCOUNT自体は残ります。</p><form method="post" action="/admin/users/${u.id}/delete" class="inline"><label>確認のため、「削除」と入力してください<input name="confirm" required autocomplete="off" maxlength="20"></label><button class="button red">利用者を削除する</button></form></details>`}`, user);
+};
 export const deleted = (vocalink) => layout('退会しました', html`${head('SiteGuard', '退会しました')}<p>登録したサイトと診断結果を削除しました。</p>${vocalink && html`<p><a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>の「連携中のサービス」で、SiteGuardとの連携も解除できます。</p>`}<p><a href="/">トップへ戻る</a></p>`);
 
 const gradeMark = (s) => (s?.status === 'done' ? html`<span class="grade g${s.grade}">${s.grade}</span>` : html`<span class="grade none">–</span>`);

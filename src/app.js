@@ -121,11 +121,12 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
         console.error('vocalink login:', e.message);
         return fail(502, 'VOCALINK ACCOUNTとの通信に失敗しました。時間をおいてもう一度お試しください。');
       }
-      let u = db.prepare('SELECT id FROM users WHERE vocalink_id = ?').get(c.sub);
+      let u = db.prepare('SELECT id, suspended FROM users WHERE vocalink_id = ?').get(c.sub);
       if (!u) {
         if (!l.may_register) return fail(403, inviteCode ? 'はじめて使う方は、招待コードを入力して登録してください。' : 'はじめて使う方は、内容を確認して登録してください。', 'register');
         u = { id: Number(db.prepare("INSERT INTO users (email, password, created_at, vocalink_id) VALUES (?,'',?,?)").run(loginName(c.sub), Date.now(), c.sub).lastInsertRowid) };
       }
+      if (u.suspended) return fail(403, 'このアカウントは利用を停止されています。心当たりがない場合は、公式サイトのお問い合わせからご連絡ください。');
       endSession(db, req.token);
       setCookie(res, createSession(db, u.id)); res.redirect(303, '/sites');
     });
@@ -181,11 +182,51 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
 
   // ---- 管理画面(管理者以外には、存在しないものとして扱う) ----
   app.use('/admin', (req, res, next) => (req.user?.admin ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user))));
-  app.get('/admin', (req, res) => res.send(v.admin(req.user, db.prepare('SELECT u.id, u.email, u.vocalink_id, u.plan, u.created_at, (SELECT COUNT(*) FROM sites s WHERE s.user_id = u.id) AS sites FROM users u ORDER BY u.id DESC LIMIT 500').all())));
-  app.post('/admin/users/:id/plan', (req, res) => {
+  const isAdmin = (u) => Boolean(u.vocalink_id && (u.admin || admins.has(u.vocalink_id)));
+  const USERS = 'SELECT u.id, u.email, u.vocalink_id, u.admin, u.plan, u.suspended, u.memo, u.created_at, (SELECT COUNT(*) FROM sites s WHERE s.user_id = u.id) AS sites FROM users u';
+  app.get('/admin', (req, res) => {
+    const n = (sql, ...a) => db.prepare(`SELECT COUNT(*) n FROM ${sql}`).get(...a).n, day = Date.now() - 864e5;
+    const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().slice(0, 100);
+    const list = db.prepare(`${USERS} WHERE ? = '' OR instr(lower(COALESCE(u.vocalink_id, u.email)), lower(?)) OR instr(lower(u.memo), lower(?)) ORDER BY u.id DESC LIMIT 201`).all(q, q, q);
+    res.send(v.admin(req.user, {
+      q, list: list.slice(0, 200), more: list.length > 200,
+      stats: {
+        users: n('users'), paid: n("users WHERE plan = 'paid'"), sites: n('sites'), verified: n('sites WHERE verified_at IS NOT NULL'),
+        scans: n('scans WHERE created_at > ?', day), failed: n("scans WHERE status = 'failed' AND created_at > ?", day), active: n("scans WHERE status IN ('queued','running')"),
+        memory: process.memoryUsage().rss, disk: db.prepare('PRAGMA page_count').get().page_count * db.prepare('PRAGMA page_size').get().page_size, since: Date.now() - process.uptime() * 1000,
+      },
+      // 診断結果は他人のサイトの弱点なので、管理者にも見せない。失敗した理由だけを出す
+      failures: db.prepare("SELECT c.created_at, c.error, s.host, s.user_id FROM scans c JOIN sites s ON s.id = c.site_id WHERE c.status = 'failed' ORDER BY c.id DESC LIMIT 10").all(),
+    }));
+  });
+  app.param('member', (req, res, next, id) => {
+    req.member = /^\d{1,12}$/.test(id) && db.prepare(`${USERS} WHERE u.id = ?`).get(Number(id));
+    if (!req.member) return res.status(404).send(v.message('利用者が見つかりません', '退会したか、削除された可能性があります。', req.user));
+    req.member.isAdmin = isAdmin(req.member);
+    next();
+  });
+  const memberPage = (req, error) => v.adminUser(req.user, req.member, { error, scans: scanCount(req.member.id), hosts: db.prepare('SELECT host, verified_at FROM sites WHERE user_id = ? ORDER BY id').all(req.member.id) });
+  const back = (req, res) => res.redirect(303, `/admin/users/${req.member.id}`);
+  app.get('/admin/users/:member', (req, res) => res.send(memberPage(req)));
+  app.post('/admin/users/:member/plan', (req, res) => {
     const plan = field(req, 'plan');
-    if (!Object.hasOwn(PLANS, plan) || !/^\d{1,12}$/.test(req.params.id)) return res.status(400).send(v.message('変更できませんでした', '管理画面を開き直してください。', req.user));
-    db.prepare('UPDATE users SET plan = ? WHERE id = ?').run(plan, Number(req.params.id));
+    if (!Object.hasOwn(PLANS, plan)) return res.status(400).send(memberPage(req, 'プランを変更できませんでした。画面を開き直してください。'));
+    db.prepare('UPDATE users SET plan = ? WHERE id = ?').run(plan, req.member.id);
+    back(req, res);
+  });
+  app.post('/admin/users/:member/memo', (req, res) => { db.prepare('UPDATE users SET memo = ? WHERE id = ?').run(field(req, 'memo').trim().slice(0, 200), req.member.id); back(req, res); });
+  // 自分やほかの管理者を締め出す操作はできない
+  const notAdmin = (req, res, next) => (req.member.isAdmin ? res.status(403).send(memberPage(req, '管理者は停止や削除ができません。')) : next());
+  app.post('/admin/users/:member/suspend', notAdmin, (req, res) => {
+    const stop = field(req, 'suspended') === '1';
+    db.prepare('UPDATE users SET suspended = ? WHERE id = ?').run(stop ? 1 : 0, req.member.id);
+    if (stop) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.member.id);
+    back(req, res);
+  });
+  app.post('/admin/users/:member/delete', notAdmin, (req, res) => {
+    if (field(req, 'confirm').trim() !== '削除') return res.status(400).send(memberPage(req, '「削除」と入力されていません。削除していません。'));
+    db.prepare('DELETE FROM users WHERE id = ?').run(req.member.id);
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     res.redirect(303, '/admin');
   });
 
