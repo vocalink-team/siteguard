@@ -4,6 +4,7 @@ import { openDb, cleanup, forgetEmails } from './db.js';
 import { createApp } from './app.js';
 import { createOidc, DEFAULT_ISSUER } from './oidc.js';
 import { parseList, adminStatus } from './plans.js';
+import { createDiscord } from './discord.js';
 import { createNet, proxyFromEnv } from './net.js';
 
 const port = Number(process.env.PORT ?? 3000), host = process.env.HOST ?? '127.0.0.1';
@@ -33,7 +34,9 @@ if (oidc) {
   const old = db.prepare('SELECT COUNT(*) n FROM users WHERE vocalink_id IS NULL').get().n;
   if (old) console.log(`VOCALINK ACCOUNTと連携していない以前の登録が${old}件あり、メールアドレスが残っています`);
 }
-createApp({ db, publicUrl, oidc, admins, net: createNet({ proxy }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) }).listen(port, host, (e) => {
+const app = createApp({ db, publicUrl, notify: createDiscord({ proxy }), oidc, admins, net: createNet({ proxy }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) });
+setInterval(() => { try { app.locals.runDue(); } catch (e) { console.error('定期診断:', e); } }, 60e3).unref();
+app.listen(port, host, (e) => {
   if (e) throw e;
   console.log(`SiteGuard: ${publicUrl} (ログイン: ${oidc ? 'VOCALINK ACCOUNT' : 'パスワード'})`);
   console.log(`管理者: ${adminStatus(db, admins, oidc)}`);

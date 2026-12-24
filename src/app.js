@@ -5,7 +5,8 @@ import { createNet, normalizeHost } from './net.js';
 import { verifyOwnership } from './verify.js';
 import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
-import { PLANS, planOf } from './plans.js';
+import { parseWebhook, describeChange } from './discord.js';
+import { PLANS, SCHEDULES, planOf } from './plans.js';
 import { loginName } from './db.js';
 import * as v from './views.js';
 
@@ -14,7 +15,7 @@ export const LIMITS = { eventsPerSite: 5000, concurrency: 3 };
 export const GUARD_DEFAULTS = { mode: 'monitor', rateLimit: 300, loginLimit: 10, loginPaths: ['/login', '/signin', '/wp-login.php'], blockedIps: [] };
 const RULES = ['sqli', 'xss', 'traversal', 'command', 'jndi', 'probe', 'scanner', 'rate', 'login', 'blocklist', 'ban'];
 
-export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', oidc = null, admins = new Set() }) {
+export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', oidc = null, admins = new Set(), notify = async () => ({ ok: false }) }) {
   const app = express(), secure = publicUrl.startsWith('https:'), origin = new URL(publicUrl).origin;
   const COOKIE = secure ? '__Host-sg' : 'sg';
   app.disable('x-powered-by');
@@ -163,8 +164,28 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   const deleteLimit = new Limiter(10, 15 * 60e3);
   const siteCount = (id) => db.prepare('SELECT COUNT(*) n FROM sites WHERE user_id = ?').get(id).n;
   const scanCount = (id) => db.prepare('SELECT COUNT(*) n FROM scan_usage WHERE user_id = ? AND at > ?').get(id, Date.now() - 864e5).n;
-  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id) });
+  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError FROM users WHERE id = ?').get(req.user.id) });
   app.get('/account', (req, res) => (req.user ? res.send(accountPage(req)) : res.redirect('/login')));
+  // ---- Discord通知の送り先 ----
+  const webhookLimit = new Limiter(10, 15 * 60e3);
+  app.post('/account/webhook', async (req, res) => {
+    if (!req.user) return res.redirect(303, '/login');
+    const fail = (c, m) => res.status(c).send(accountPage(req, m));
+    if (!planOf(req.user).schedule) return fail(403, 'Discord通知は有料プランで使えます。');
+    if (!webhookLimit.take(req.user.id)) return fail(429, '試行回数が多すぎます。15分ほど待ってからお試しください。');
+    const url = parseWebhook(field(req, 'webhook'));
+    if (!url) return fail(400, 'DiscordのWebhook URLを入力してください。「https://discord.com/api/webhooks/」で始まります。');
+    // 実際に届くことを確かめてから登録する
+    const r = await notify(url, 'SiteGuardの通知先に設定しました。定期診断で前回より悪くなったときに、ここへお知らせします。');
+    if (!r.ok) return fail(502, r.gone ? 'このWebhookはDiscordに見つかりません。URLを確認してください。' : `Discordに送信できませんでした(${r.status || r.error || '接続失敗'})。時間をおいてもう一度お試しください。`);
+    db.prepare('UPDATE users SET webhook = ?, webhook_error = NULL WHERE id = ?').run(url, req.user.id);
+    res.redirect(303, '/account');
+  });
+  app.post('/account/webhook/delete', (req, res) => {
+    if (!req.user) return res.redirect(303, '/login');
+    db.prepare('UPDATE users SET webhook = NULL, webhook_error = NULL WHERE id = ?').run(req.user.id);
+    res.redirect(303, '/account');
+  });
   app.post('/account/delete', async (req, res) => {
     if (!req.user) return res.redirect(303, '/login');
     if (!deleteLimit.take(req.user.id)) return res.status(429).send(accountPage(req, '試行回数が多すぎます。15分ほど待ってからお試しください。'));
@@ -256,9 +277,16 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     const p = planOf(req.user);
     return db.prepare('SELECT * FROM scans WHERE site_id = ? AND created_at > ? ORDER BY id DESC LIMIT ?').all(req.site.id, p.historyDays ? Date.now() - p.historyDays * 864e5 : 0, p.history);
   };
-  const sitePage = (req, error) => v.site(req.user, req.site, history(req), { error });
+  const sitePage = (req, error) => v.site(req.user, req.site, history(req), { error, webhook: Boolean(db.prepare('SELECT webhook FROM users WHERE id = ?').get(req.user.id).webhook) });
   app.get('/sites/:site', (req, res) => res.send(sitePage(req)));
   app.post('/sites/:site/delete', (req, res) => { db.prepare('DELETE FROM sites WHERE id = ?').run(req.site.id); res.redirect(303, '/sites'); });
+
+  app.post('/sites/:site/schedule', (req, res) => {
+    if (!planOf(req.user).schedule) return res.status(403).send(sitePage(req, '自動の定期診断は有料プランで使えます。'));
+    if (!Object.hasOwn(SCHEDULES, field(req, 'schedule'))) return res.status(400).send(sitePage(req, '定期診断の間隔を選んでください。'));
+    db.prepare('UPDATE sites SET schedule = ? WHERE id = ?').run(field(req, 'schedule'), req.site.id);
+    res.redirect(303, `/sites/${req.site.id}`);
+  });
 
   const verifyLimit = new Limiter(20, 10 * 60e3);
   app.post('/sites/:site/verify', async (req, res) => {
@@ -273,7 +301,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   async function pump() {
     while (running < LIMITS.concurrency && queue.length) {
       const id = queue.shift(); running++;
-      runScan(id).catch((e) => console.error('scan', id, e)).finally(() => { running--; pump(); });
+      runScan(id).then(() => report(id)).catch((e) => console.error('scan', id, e)).finally(() => { running--; pump(); });
     }
   }
   async function runScan(id) {
@@ -292,6 +320,31 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
       db.prepare("UPDATE scans SET status='failed', error=?, finished_at=? WHERE id=?").run(String(e.message).slice(0, 300), Date.now(), id);
     }
   }
+  /** 自動の診断で前回より悪くなっていたら、持ち主に知らせる */
+  async function report(id) {
+    const c = db.prepare('SELECT c.*, s.host, s.user_id, u.webhook FROM scans c JOIN sites s ON s.id = c.site_id JOIN users u ON u.id = s.user_id WHERE c.id = ? AND c.auto = 1').get(id);
+    if (!c?.webhook) return;
+    const prev = (extra) => db.prepare(`SELECT * FROM scans WHERE site_id = ? AND id < ? ${extra} ORDER BY id DESC LIMIT 1`).get(c.site_id, id);
+    const text = describeChange({ host: c.host, url: `${origin}/sites/${c.site_id}/scans/${id}`, scan: c, before: prev("AND status = 'done'"), last: prev('') });
+    if (!text) return;
+    let r = await notify(c.webhook, text);
+    if (!r.ok && !r.gone) r = await notify(c.webhook, text);
+    // 送れなかったことは、アカウント画面で知らせる。消されたWebhookは登録を外す
+    const problem = r.ok ? null : r.gone ? 'Discord側でWebhookが削除されたため、登録を外しました。もう一度登録してください。' : '前回の通知をDiscordに送信できませんでした。';
+    db.prepare('UPDATE users SET webhook = ?, webhook_error = ? WHERE id = ? AND webhook = ?').run(r.gone ? null : c.webhook, problem, c.user_id, c.webhook);
+  }
+  /** 予定の時刻を過ぎたサイトを診断する。1分ごとに呼ばれる。最後の診断(手動も含む)から数え、失敗したときは翌日にやり直す */
+  app.locals.runDue = (now = Date.now()) => {
+    const paid = Object.keys(PLANS).filter((k) => PLANS[k].schedule), days = (d) => now - d * 864e5;
+    const due = db.prepare(`SELECT s.id, c.created_at AS at, c.status FROM sites s JOIN users u ON u.id = s.user_id
+      LEFT JOIN scans c ON c.id = (SELECT MAX(id) FROM scans WHERE site_id = s.id)
+      WHERE s.verified_at IS NOT NULL AND u.suspended = 0 AND u.plan IN (${paid.map(() => '?').join(',')})
+        AND (c.id IS NULL OR (c.status NOT IN ('queued','running') AND ((s.schedule = 'daily' AND c.created_at <= ?) OR (s.schedule = 'weekly' AND (c.created_at <= ? OR (c.status = 'failed' AND c.created_at <= ?))))))
+        AND s.schedule IN ('daily','weekly') ORDER BY c.created_at LIMIT 20`).all(...paid, days(1), days(7), days(1));
+    for (const s of due) queue.push(Number(db.prepare("INSERT INTO scans (site_id, status, created_at, auto) VALUES (?, 'queued', ?, 1)").run(s.id, now).lastInsertRowid));
+    pump();
+    return due.length;
+  };
   app.post('/sites/:site/scans', (req, res) => {
     const fail = (c, m) => res.status(c).send(sitePage(req, m));
     if (!req.site.verified_at) return fail(403, '先に所有確認を完了してください。');

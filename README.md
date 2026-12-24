@@ -76,6 +76,8 @@ SiteGuardはVOCALINK ACCOUNTからメールアドレスを受け取らず、利�
 
 - `src/net.js` 外部への通信。内部ネットワークへの接続を防ぐ。診断の通信は必ずここを通す
 - `src/oidc.js` VOCALINK ACCOUNTでのログイン
+- `src/discord.js` Discordへの通知
+- `src/plans.js` プランごとの上限と定期診断の間隔
 - `src/verify.js` ドメインの所有確認
 - `src/scanner/` 診断項目(`checks.js`)と実行手順(`index.js`)
 - `src/app.js` / `src/views.js` 画面とAPI

@@ -23,8 +23,11 @@ export function openDb(path) {
   // 以前の版で作られたデータベースにも列を足す
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'vocalink_id')) db.exec('ALTER TABLE users ADD COLUMN vocalink_id TEXT');
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'plan')) db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'");
-  const columns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
-  for (const [name, type] of [['admin', 'INTEGER NOT NULL DEFAULT 0'], ['suspended', 'INTEGER NOT NULL DEFAULT 0'], ['memo', "TEXT NOT NULL DEFAULT ''"]]) if (!columns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  for (const [table, name, type] of [
+    ['sites', 'schedule', "TEXT NOT NULL DEFAULT 'weekly'"], ['scans', 'auto', 'INTEGER NOT NULL DEFAULT 0'],
+    ['users', 'webhook', 'TEXT'], ['users', 'webhook_error', 'TEXT'],
+    ['users', 'admin', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'suspended', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'memo', "TEXT NOT NULL DEFAULT ''"],
+  ]) if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   db.exec('PRAGMA secure_delete = ON'); // 消したデータをファイルの空き領域に残さない
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS users_vocalink ON users (vocalink_id);
