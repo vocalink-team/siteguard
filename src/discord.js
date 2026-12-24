@@ -46,16 +46,20 @@ export function createDiscord({ proxy = null, target = { host: 'discord.com', po
 }
 
 const LABEL = [['critical', '緊急'], ['high', '高'], ['medium', '中'], ['low', '低']];
+export const NOTIFY = { worse: '自動の診断で悪くなったときだけ', always: '診断のたびに(手動も含む)' };
 /**
- * 前回より悪くなったときだけ通知文を作る。変わらなければnull。
+ * 通知文を作る。知らせる必要がなければnull。
  * チャンネルを見る全員に弱点を知らせないよう、問題の名前は書かず件数だけにする
  */
-export function describeChange({ host, url, scan, before, last }) {
-  if (scan.status === 'failed') return last?.status === 'failed' ? null : `**${host}** の定期診断に失敗しました。\n${scan.error}\n${url}`;
-  const known = new Set(before ? JSON.parse(before.findings).map((f) => f.id) : []);
-  const fresh = JSON.parse(scan.findings).filter((f) => f.severity !== 'info' && !known.has(f.id));
-  const dropped = before && scan.score < before.score;
-  if (!fresh.length && !dropped) return null;
-  const counts = LABEL.map(([k, name]) => [name, fresh.filter((f) => f.severity === k).length]).filter(([, n]) => n).map(([name, n]) => `${name} ${n}件`).join('、');
-  return [`**${host}** の定期診断で、${fresh.length ? '新しい問題が見つかりました' : '点数が下がりました'}。`, counts && `新しい問題: ${counts}`, `点数: ${before ? `${before.score}点 → ` : ''}${scan.score}点(${scan.grade})`, `詳しい内容と直し方: ${url}`].filter(Boolean).join('\n');
+export function describeScan({ host, url, scan, before, last, mode = 'worse' }) {
+  const always = mode === 'always', kind = scan.auto ? '定期診断' : '診断';
+  if (!always && !scan.auto) return null;
+  if (scan.status === 'failed') return !always && last?.status === 'failed' ? null : `**${host}** の${kind}に失敗しました。\n${scan.error}\n${url}`;
+  const count = (list) => LABEL.map(([k, name]) => [name, list.filter((f) => f.severity === k).length]).filter(([, n]) => n).map(([name, n]) => `${name} ${n}件`).join('、');
+  const known = new Set(before ? JSON.parse(before.findings).map((f) => f.id) : []), found = JSON.parse(scan.findings).filter((f) => f.severity !== 'info');
+  const fresh = found.filter((f) => !known.has(f.id)), dropped = before && scan.score < before.score;
+  if (!always && !fresh.length && !dropped) return null;
+  const head = fresh.length ? `の${kind}で、新しい問題が見つかりました。` : dropped ? `の${kind}で、点数が下がりました。` : `の${kind}が終わりました。${found.length ? '新しい問題はありません。' : '問題は見つかりませんでした。'}`;
+  return [`**${host}** ${head}`, fresh.length && `新しい問題: ${count(fresh)}`, always && found.length > fresh.length && `今ある問題の合計: ${count(found)}`,
+    `点数: ${before ? `${before.score}点 → ` : ''}${scan.score}点(${scan.grade})`, `詳しい内容と直し方: ${url}`].filter(Boolean).join('\n');
 }

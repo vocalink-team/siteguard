@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { FILE_PATH, TXT_PREFIX } from './verify.js';
 import { EFFECTIVE, LEGAL } from './legal.js';
 import { INVITE_DAYS, INVITE_USES } from './invites.js';
+import { NOTIFY } from './discord.js';
 import { PLANS, SCHEDULES, planOf } from './plans.js';
 import { ACCOUNT_URL } from './oidc.js';
 
@@ -76,10 +77,10 @@ export const legal = (user, kind) => {
 };
 export const goVocalink = (url) => layout('移動しています', html`${head('VOCALINK ACCOUNT', '移動しています')}<div class="panel"><p>VOCALINK ACCOUNTに移動します。</p><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
 const userName = (u) => u.vocalink_id ?? u.email;
-export const account = (user, { vocalink, error, sites, scans, webhook, webhookError }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
+export const account = (user, { vocalink, error, sites, scans, webhook, webhookError, notify }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
 <dl class="options-dl"><dt>${vocalink ? '利用者番号' : 'メールアドレス'}</dt><dd class="host">${userName(user)}</dd></dl>
 ${vocalink && html`<p>SiteGuardは、メールアドレスを受け取らず、この番号だけで利用者を見分けます。メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
-</div>${planPanel(user, sites, scans)}${webhookPanel(user, webhook, webhookError)}<section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。サーバー会社のバックアップには、その後もしばらく残ることがあります。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
+</div>${planPanel(user, sites, scans)}${webhookPanel(user, webhook, webhookError, notify)}<section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。サーバー会社のバックアップには、その後もしばらく残ることがあります。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
 <form method="post" action="/account/delete" class="stack"><label>確認のため、「退会」と入力してください<input name="confirm" required autocomplete="off" maxlength="20"></label>
 ${!vocalink && html`<label>パスワード<input type="password" name="password" required autocomplete="current-password" maxlength="200"></label>`}
 <button class="button red">退会してデータを削除する</button></form></section>`, user);
@@ -87,10 +88,10 @@ function planPanel(user, sites, scans) {
   const p = planOf(user);
   return html`<section class="panel"><h2>${p.name}</h2><dl class="options-dl plan"><dt>登録サイト</dt><dd>${sites} / ${p.sites}件</dd><dt>24時間以内の診断</dt><dd>${scans} / ${p.scansPerDay}回</dd><dt>診断の履歴</dt><dd>${p.historyText}</dd><dt>自動の定期診断と通知</dt><dd>${p.schedule ? 'あり' : 'なし'}</dd></dl>${p === PLANS.free && html`<p>有料プランは準備中です。</p>`}</section>`;
 }
-function webhookPanel(user, webhook, problem) {
+function webhookPanel(user, webhook, problem, notify) {
   if (!planOf(user).schedule && !webhook) return '';
-  return html`<section class="panel"><h2>Discord通知</h2>${problem && alert(problem)}<p>定期診断で新しい問題が見つかったとき、点数が下がったとき、診断に失敗したときにお知らせします。前回と変わらなければ送りません。</p>
-${webhook ? html`<p><b>登録済み</b>(Webhook ID ${webhook.split('/').at(-2)})</p><form method="post" action="/account/webhook/delete"><button class="button ghost">通知をやめる</button></form>`
+  return html`<section class="panel"><h2>Discord通知</h2>${problem && alert(problem)}<p>診断の結果をDiscordでお知らせします。送るのは、点数と問題の件数です。問題の名前は書きません。</p>
+${webhook ? html`<p><b>登録済み</b>(Webhook ID ${webhook.split('/').at(-2)})</p><form method="post" action="/account/notify" class="stack"><fieldset class="choices"><legend>通知するとき</legend>${Object.entries(NOTIFY).map(([k, name]) => html`<label class="check"><input type="radio" name="notify" value="${k}" ${notify === k && html`checked`}><span>${name}</span></label>`)}</fieldset><button class="button">保存する</button></form><form method="post" action="/account/webhook/delete"><button class="button ghost">通知をやめる</button></form>`
     : html`<form method="post" action="/account/webhook" class="stack"><label>Webhook URL<input type="password" name="webhook" required maxlength="300" autocomplete="off" placeholder="https://discord.com/api/webhooks/…"></label><p class="muted">Discordのチャンネルの設定で「連携サービス」、「ウェブフック」の順に開くと作れます。このURLを知っている人は誰でも投稿できるので、ほかの人に見せないでください。</p><button class="button">テスト送信して登録する</button></form>`}</section>`;
 }
 const mb = (n) => `${Math.max(1, Math.round(n / 1048576))}MB`;
@@ -150,7 +151,7 @@ function schedulePanel(user, s, last, webhook) {
   if (!planOf(user).schedule) return html`<p class="muted note">自動の定期診断とDiscord通知は、有料プランで使えます。</p>`;
   const days = last?.status === 'failed' ? 1 : SCHEDULES[s.schedule]?.[1];
   return html`<h2>自動の定期診断</h2><form method="post" action="/sites/${s.id}/schedule" class="actionbar"><fieldset class="choices"><legend>間隔</legend>${Object.entries(SCHEDULES).map(([k, [name]]) => html`<label class="check"><input type="radio" name="schedule" value="${k}" ${s.schedule === k && html`checked`}><span>${name}</span></label>`)}</fieldset><button class="button ghost">保存する</button></form>
-<p class="muted">${s.schedule === 'off' ? '自動では診断しません。' : `次の診断は${last ? `${when(last.created_at + days * 864e5)} ごろ` : 'まもなく'}です。1日の診断回数には数えません。`}${s.schedule !== 'off' && !webhook && html`悪くなったときに知らせるには、<a href="/account">アカウント画面</a>でDiscord通知を登録してください。`}</p>`;
+<p class="muted">${s.schedule === 'off' ? '自動では診断しません。' : `次の診断は${last ? `${when(last.created_at + days * 864e5)} ごろ` : 'まもなく'}です。1日の診断回数には数えません。`}${s.schedule !== 'off' && !webhook && html`結果をDiscordで受け取るには、<a href="/account">アカウント画面</a>でDiscord通知を登録してください。`}</p>`;
 }
 export const site = (user, s, scans, { error, webhook } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
 ${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="actionbar"><p>診断には数十秒かかることがあります。サイトの内容は変更しません。</p><button class="button">診断を始める</button></form>

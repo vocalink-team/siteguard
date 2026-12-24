@@ -7,7 +7,7 @@ import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
 import { createInvite, findInvite, listInvites, registerWith, stopInvite, INVITE_DAYS, INVITE_USES, INVITE_MAX } from './invites.js';
 import { createBackup, validPassword } from './backup.js';
-import { parseWebhook, describeChange } from './discord.js';
+import { NOTIFY, parseWebhook, describeScan } from './discord.js';
 import { EFFECTIVE } from './legal.js';
 import { PLANS, SCHEDULES, planOf } from './plans.js';
 import { loginName } from './db.js';
@@ -180,7 +180,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   const deleteLimit = new Limiter(10, 15 * 60e3);
   const siteCount = (id) => db.prepare('SELECT COUNT(*) n FROM sites WHERE user_id = ?').get(id).n;
   const scanCount = (id) => db.prepare('SELECT COUNT(*) n FROM scan_usage WHERE user_id = ? AND at > ?').get(id, Date.now() - 864e5).n;
-  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError FROM users WHERE id = ?').get(req.user.id) });
+  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError, notify FROM users WHERE id = ?').get(req.user.id) });
   app.get('/account', (req, res) => (req.user ? res.send(accountPage(req)) : res.redirect('/login')));
   // ---- Discord通知の送り先 ----
   const webhookLimit = new Limiter(10, 15 * 60e3);
@@ -192,9 +192,16 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     const url = parseWebhook(field(req, 'webhook'));
     if (!url) return fail(400, 'DiscordのWebhook URLを入力してください。「https://discord.com/api/webhooks/」で始まります。');
     // 実際に届くことを確かめてから登録する
-    const r = await notify(url, 'SiteGuardの通知先に設定しました。定期診断で前回より悪くなったときに、ここへお知らせします。');
+    const r = await notify(url, 'SiteGuardの通知先に設定しました。診断の結果を、ここへお知らせします。');
     if (!r.ok) return fail(502, r.gone ? 'このWebhookはDiscordに見つかりません。URLを確認してください。' : `Discordに送信できませんでした(${r.status || r.error || '接続失敗'})。時間をおいてもう一度お試しください。`);
     db.prepare('UPDATE users SET webhook = ?, webhook_error = NULL WHERE id = ?').run(url, req.user.id);
+    res.redirect(303, '/account');
+  });
+  app.post('/account/notify', (req, res) => {
+    if (!req.user) return res.redirect(303, '/login');
+    const mode = field(req, 'notify');
+    if (!Object.hasOwn(NOTIFY, mode)) return res.status(400).send(accountPage(req, '通知するときを選んでください。'));
+    db.prepare('UPDATE users SET notify = ? WHERE id = ?').run(mode, req.user.id);
     res.redirect(303, '/account');
   });
   app.post('/account/webhook/delete', (req, res) => {
@@ -371,12 +378,12 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
       db.prepare("UPDATE scans SET status='failed', error=?, finished_at=? WHERE id=?").run(String(e.message).slice(0, 300), Date.now(), id);
     }
   }
-  /** 自動の診断で前回より悪くなっていたら、持ち主に知らせる */
+  /** 持ち主が選んだ条件に合えば、診断の結果をDiscordで知らせる */
   async function report(id) {
-    const c = db.prepare('SELECT c.*, s.host, s.user_id, u.webhook FROM scans c JOIN sites s ON s.id = c.site_id JOIN users u ON u.id = s.user_id WHERE c.id = ? AND c.auto = 1').get(id);
-    if (!c?.webhook) return;
+    const c = db.prepare('SELECT c.*, s.host, s.user_id, u.webhook, u.notify, u.plan FROM scans c JOIN sites s ON s.id = c.site_id JOIN users u ON u.id = s.user_id WHERE c.id = ?').get(id);
+    if (!c?.webhook || !planOf(c).schedule) return;
     const prev = (extra) => db.prepare(`SELECT * FROM scans WHERE site_id = ? AND id < ? ${extra} ORDER BY id DESC LIMIT 1`).get(c.site_id, id);
-    const text = describeChange({ host: c.host, url: `${origin}/sites/${c.site_id}/scans/${id}`, scan: c, before: prev("AND status = 'done'"), last: prev('') });
+    const text = describeScan({ host: c.host, url: `${origin}/sites/${c.site_id}/scans/${id}`, scan: c, before: prev("AND status = 'done'"), last: prev(''), mode: c.notify });
     if (!text) return;
     let r = await notify(c.webhook, text);
     if (!r.ok && !r.gone) r = await notify(c.webhook, text);

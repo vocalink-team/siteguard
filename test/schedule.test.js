@@ -12,7 +12,7 @@ import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createNet } from '../src/net.js';
 import { createSession } from '../src/auth.js';
-import { createDiscord, parseWebhook, describeChange } from '../src/discord.js';
+import { createDiscord, parseWebhook, describeScan } from '../src/discord.js';
 
 const DAY = 864e5, HOOK = `https://discord.com/api/webhooks/123456789012345678/${'a'.repeat(68)}`;
 const listen = async (s) => { s.listen(0, '127.0.0.1'); await once(s, 'listening'); return s.address().port; };
@@ -74,7 +74,18 @@ test('悪くなったときだけ通知し、弱点の名前や秘密は書か�
   // Webhookが消されていたら登録を外して知らせる。所有確認の失敗も通知する
   s.token = 'gone'; s.reply = { ok: false, gone: true }; s.age(8); await s.due();
   assert.match(s.sent[2][1], /失敗しました/); assert.equal(s.db.prepare('SELECT webhook FROM users').get().webhook, null); assert.match((await s.go('/account')).text, /登録を外しました/);
-  assert.equal(describeChange({ host: 'a', url: 'u', scan: { status: 'failed', error: 'x' }, last: { status: 'failed' } }), null, '失敗が続いても毎回は送らない');
+  assert.equal(describeScan({ host: 'a', url: 'u', scan: { status: 'failed', error: 'x', auto: 1 }, last: { status: 'failed' } }), null, '失敗が続いても毎回は送らない');
+});
+
+test('「診断のたびに」を選ぶと、手動の診断や変化がないときも通知する', async (t) => {
+  const s = await start(t), manual = async () => { const n = s.last()?.id; await s.go('/sites/1/scans', { x: 1 }); await until(() => s.last().id !== n && ['done', 'failed'].includes(s.last().status)); await new Promise((r) => setTimeout(r, 40)); };
+  s.db.prepare('UPDATE users SET webhook = ?').run(HOOK); s.env = true;
+  assert.equal((await s.go('/account/notify', { notify: 'constructor' })).status, 400); assert.equal((await s.go('/account/notify', { notify: 'always' })).status, 303);
+  await manual(); assert.equal(s.sent.length, 1); assert.match(s.sent[0][1], /の診断で、新しい問題/); assert.doesNotMatch(s.sent[0][1], /topsecret|環境設定|\.env/);
+  await manual(); assert.equal(s.sent.length, 2); assert.match(s.sent[1][1], /新しい問題はありません/); assert.match(s.sent[1][1], /合計: 緊急 1件/);
+  s.age(8); await s.due(); assert.equal(s.sent.length, 3); assert.match(s.sent[2][1], /定期診断が終わりました/);
+  s.db.exec("UPDATE users SET plan='free'"); await manual(); assert.equal(s.sent.length, 3, '無料プランでは送らない');
+  s.db.exec("UPDATE users SET plan='paid'"); s.token = 'gone'; await manual(); assert.match(s.sent[3][1], /の診断に失敗しました/);
 });
 
 test('Discordには検証済みの接続だけで送り、必要なら中継サーバーを使う', async (t) => {
