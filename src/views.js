@@ -22,12 +22,14 @@ const asset = (name) => `/${name}?v=${createHash('sha256').update(readFileSync(n
 const CSS = asset('style.css'), FIELD = asset('field.js');
 const SITE = 'https://www.vocalink-team.com';
 const LOGO = html`<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" fill="none" stroke="#2457d6" stroke-width="1.5"/><path d="M11 13l6 14 6-14" fill="none" stroke="#0a0a0a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M25 13v14h5" fill="none" stroke="#2457d6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span class="vl">VOCALINK </span>SiteGuard</span>`;
+/** ほかのVOCALINKサービスへの切り替え。公式サイトとVOCAL CHECKのヘッダーにも同じ一覧がある */
+const SWITCH = html`<details class="site-switch"><summary><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4v4H2zM10 2h4v4h-4zM2 10h4v4H2zM10 10h4v4h-4z" fill="currentColor"/></svg><span>サービスサイト</span></summary><ul><li><a href="${SITE}/">VOCALINK-TEAM<small>公式サイト</small></a></li><li><a href="/" aria-current="true">SiteGuard<small>Webサイトの診断</small></a></li><li><a href="https://check.vocalink-team.com/">VOCAL CHECK<small>歌唱データの確認</small></a></li></ul></details>`;
 function layout(title, body, user) {
   return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="${CSS}"><script src="${FIELD}" defer></script></head>
 <body><canvas id="field" aria-hidden="true"></canvas><div class="bg-grid" aria-hidden="true"></div><div class="bg-glow" aria-hidden="true"></div><div class="bg-glow g2" aria-hidden="true"></div>
 <header class="top"><div class="wrap nav"><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a>${user
-    ? html`<nav aria-label="メニュー">${user.admin && html`<a href="/admin">管理</a>`}<a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
-    : html`<nav aria-label="メニュー"><a class="cta" href="/register">新規登録</a><a class="outline" href="/login">ログイン</a></nav>`}</div></header><main>${body}</main>
+    ? html`<nav aria-label="メニュー">${SWITCH}${user.admin && html`<a href="/admin">管理</a>`}<a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
+    : html`<nav aria-label="メニュー">${SWITCH}<a class="cta" href="/register">新規登録</a><a class="outline" href="/login">ログイン</a></nav>`}</div></header><main>${body}</main>
 <footer class="foot"><div class="wrap"><div class="foot-grid"><div><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a><p>運営：VOCALINK-TEAM</p></div>
 <div><h2>VOCALINK-TEAM</h2><ul><li><a href="${SITE}/">公式サイト</a></li><li><a href="${ACCOUNT_URL}">VOCALINK ACCOUNT</a></li></ul></div>
 <div><h2>お問い合わせ</h2><ul><li><a href="${SITE}/request.html">お問い合わせ</a></li><li><a href="${SITE}/privacy.html">公式サイトのプライバシーポリシー</a></li>${EFFECTIVE && html`<li><a href="/terms">SiteGuardの利用規約</a></li><li><a href="/privacy">SiteGuardのプライバシーポリシー</a></li>`}</ul></div></div>

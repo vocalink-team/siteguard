@@ -1,3 +1,9 @@
+// ヘッダーのサービス切り替えは、外側を押すかEscキーで閉じる
+(() => {
+  const menu = document.querySelector('.site-switch');
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.open = false; });
+  menu.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); } });
+})();
 // 背景の点と線。公式サイトのsite.jsと同じ動き(飾りだけで、機能には関わらない)
 (() => {
   const canvas = document.getElementById('field');
