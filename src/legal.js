@@ -1,8 +1,8 @@
 // SiteGuardの利用規約とプライバシーポリシー。公式サイトの規約を土台にし、SiteGuardだけに必要なことを補う。
 // 保存する情報や期間を変えたときは、ここも必ず合わせて直すこと。
 
-/** 効力発生日(例: '2027年1月10日')。nullの間は下書きとして扱い、管理者だけに見せる */
-export const EFFECTIVE = null;
+/** 効力発生日。nullにすると下書きに戻り、管理者だけに見せる */
+export const EFFECTIVE = '2027年1月1日';
 
 const TERMS_URL = 'https://www.vocalink-team.com/terms.html', PRIVACY_URL = 'https://www.vocalink-team.com/privacy.html';
 // 段落は文字列、箇条書きは配列。【要確認】は、公開前に埋める必要がある箇所
