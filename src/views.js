@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { FILE_PATH, TXT_PREFIX } from './verify.js';
+import { PLANS, planOf } from './plans.js';
 import { ACCOUNT_URL } from './oidc.js';
 
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -23,7 +24,7 @@ function layout(title, body, user) {
   return html`<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffffff"><meta name="referrer" content="same-origin"><title>${title} | SiteGuard</title><link rel="stylesheet" href="${CSS}"><script src="${FIELD}" defer></script></head>
 <body><canvas id="field" aria-hidden="true"></canvas><div class="bg-grid" aria-hidden="true"></div><div class="bg-glow" aria-hidden="true"></div><div class="bg-glow g2" aria-hidden="true"></div>
 <header class="top"><div class="wrap nav"><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a>${user
-    ? html`<nav aria-label="メニュー"><a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
+    ? html`<nav aria-label="メニュー">${user.admin && html`<a href="/admin">管理</a>`}<a href="/sites">サイト一覧</a><a href="/account">アカウント</a><form method="post" action="/logout"><button class="link">ログアウト</button></form></nav>`
     : html`<nav aria-label="メニュー"><a class="cta" href="/register">新規登録</a><a class="outline" href="/login">ログイン</a></nav>`}</div></header><main>${body}</main>
 <footer class="foot"><div class="wrap"><div class="foot-grid"><div><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a><p>運営：VOCALINK-TEAM</p></div>
 <div><h2>VOCALINK-TEAM</h2><ul><li><a href="${SITE}/">公式サイト</a></li><li><a href="${ACCOUNT_URL}">VOCALINK ACCOUNT</a></li></ul></div>
@@ -64,13 +65,20 @@ ${invite && html`<label>招待コード<input name="invite" required maxlength="
     : html`<p><a class="button" href="/auth/start">VOCALINK ACCOUNTでログイン</a></p><p>パスワードを忘れた方は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で再設定できます。</p><p>はじめての方は<a href="/register">新規登録</a></p>`}</div>`);
 };
 export const goVocalink = (url) => layout('移動しています', html`${head('VOCALINK ACCOUNT', '移動しています')}<div class="panel"><p>VOCALINK ACCOUNTに移動します。</p><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
-export const account = (user, { vocalink, error }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
+export const account = (user, { vocalink, error, sites, scans }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
 <dl class="options-dl"><dt>メールアドレス</dt><dd class="host">${user.email}</dd></dl>
 ${vocalink && html`<p>メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
-</div><section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
+</div>${planPanel(user, sites, scans)}<section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
 <form method="post" action="/account/delete" class="stack"><label>確認のため、メールアドレスを入力してください<input type="email" name="email" required autocomplete="off" maxlength="254"></label>
 ${!vocalink && html`<label>パスワード<input type="password" name="password" required autocomplete="current-password" maxlength="200"></label>`}
 <button class="button red">退会してデータを削除する</button></form></section>`, user);
+function planPanel(user, sites, scans) {
+  const p = planOf(user);
+  return html`<section class="panel"><h2>${p.name}</h2><dl class="options-dl plan"><dt>登録サイト</dt><dd>${sites} / ${p.sites}件</dd><dt>24時間以内の診断</dt><dd>${scans} / ${p.scansPerDay}回</dd><dt>診断の履歴</dt><dd>${p.historyText}</dd></dl>${p === PLANS.free && html`<p>有料プランは準備中です。</p>`}</section>`;
+}
+export const admin = (user, list) => layout('利用者の管理', html`${head('Admin', '利用者の管理')}<p>プランを切り替えると、すぐに上限が変わります。無料に戻しても、登録済みのサイトと診断結果は消えません。</p>
+<ul class="rows users">${list.map((u) => html`<li><div class="grow"><b class="host">${u.email}</b><span class="muted">サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name])}
+<form method="post" action="/admin/users/${u.id}/plan"><input type="hidden" name="plan" value="${planOf(u) === PLANS.free ? 'paid' : 'free'}"><button class="button ghost small" aria-label="${u.email} を${planOf(u) === PLANS.free ? '有料' : '無料'}プランにする">${planOf(u) === PLANS.free ? '有料にする' : '無料に戻す'}</button></form></li>`)}</ul>`, user);
 export const deleted = (vocalink) => layout('退会しました', html`${head('SiteGuard', '退会しました')}<p>登録したサイトと診断結果を削除しました。</p>${vocalink && html`<p><a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>の「連携中のサービス」で、SiteGuardとの連携も解除できます。</p>`}<p><a href="/">トップへ戻る</a></p>`);
 
 const gradeMark = (s) => (s?.status === 'done' ? html`<span class="grade g${s.grade}">${s.grade}</span>` : html`<span class="grade none">–</span>`);
@@ -86,7 +94,7 @@ const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">← サイ�
 
 export const site = (user, s, scans, { error } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
 ${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="actionbar"><p>診断には数十秒かかることがあります。サイトの内容は変更しません。</p><button class="button">診断を始める</button></form>
-<h2>診断の履歴</h2>${scans.length ? html`<ul class="rows">${scans.map((c) => html`<li>${gradeMark(c)}<div class="grow"><a href="/sites/${s.id}/scans/${c.id}">${when(c.created_at)} の診断</a><span class="muted">${c.status === 'done' ? `${c.score}点、改善点${JSON.parse(c.findings).filter((f) => f.severity !== 'info').length}件` : STATUS[c.status]}</span></div></li>`)}</ul>` : html`<p class="empty">まだ診断していません。</p>`}`
+<h2>診断の履歴 <small>${planOf(user).historyText}まで表示</small></h2>${scans.length ? html`<ul class="rows">${scans.map((c) => html`<li>${gradeMark(c)}<div class="grow"><a href="/sites/${s.id}/scans/${c.id}">${when(c.created_at)} の診断</a><span class="muted">${c.status === 'done' ? `${c.score}点、改善点${JSON.parse(c.findings).filter((f) => f.severity !== 'info').length}件` : STATUS[c.status]}</span></div></li>`)}</ul>` : html`<p class="empty">まだ診断していません。</p>`}`
     : html`<h2>所有確認</h2><p>このサイトの管理者であることを確認します。次のどちらか一方を設定してください。確認後も診断のたびに調べるので、設定は残しておいてください。</p>
 <div class="options"><section><h3>DNSに追加する</h3><dl><dt>種類</dt><dd><code>TXT</code></dd><dt>名前</dt><dd><code>${TXT_PREFIX}${s.host}</code></dd><dt>値</dt><dd><code>${s.token}</code></dd></dl></section>
 <section><h3>ファイルを置く</h3><dl><dt>場所</dt><dd><code>${FILE_PATH}</code></dd><dt>内容</dt><dd><code>${s.token}</code></dd></dl></section></div>

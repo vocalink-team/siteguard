@@ -13,6 +13,7 @@ import { once } from 'node:events';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createOidc, verifyIdToken } from '../src/oidc.js';
+import { parseAdmins } from '../src/plans.js';
 import { hashPassword, createSession } from '../src/auth.js';
 
 const listen = async (s) => { s.listen(0, '127.0.0.1'); await once(s, 'listening'); return s.address().port; };
@@ -23,7 +24,7 @@ const newKey = (kid) => { const k = crypto.generateKeyPairSync('ec', { namedCurv
 const e64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const sign = (k, claims, alg = 'ES256') => { const b = `${e64({ alg, kid: k.kid })}.${e64(claims)}`; return `${b}.${crypto.sign('sha256', Buffer.from(b), { key: k.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`; };
 
-async function setup(t, { inviteCode = 'himitsu', db = openDb(':memory:'), viaProxy = false } = {}) {
+async function setup(t, { inviteCode = 'himitsu', db = openDb(':memory:'), viaProxy = false, admins } = {}) {
   const idp = { key: newKey('k1'), user: { sub: 'u1', email: 'A@vocalink.dev', email_verified: true }, extra: {}, codes: new Map(), connects: [] };
   const issuerServer = https.createServer(cert, (q, r) => {
     const send = (c, o) => { r.writeHead(c, { 'content-type': 'application/json' }); r.end(JSON.stringify(o)); };
@@ -39,7 +40,7 @@ async function setup(t, { inviteCode = 'himitsu', db = openDb(':memory:'), viaPr
   const proxy = http.createServer(); proxy.on('connect', (q, s) => { idp.connects.push(q.url); const [h, p] = q.url.split(':'); const u = net.connect(p, h, () => { s.write('HTTP/1.1 200 OK\r\n\r\n'); s.pipe(u).pipe(s); }); u.on('error', () => s.destroy()); s.on('error', () => u.destroy()); });
   const pp = await listen(proxy), srv = http.createServer(), base = `http://127.0.0.1:${await listen(srv)}`;
   const oidc = createOidc({ clientId: 'cid', clientSecret: 'sec', issuer, redirectUri: `${base}/auth/callback`, ca: cert.cert, proxy: viaProxy ? `http://127.0.0.1:${pp}` : null });
-  srv.on('request', createApp({ db, publicUrl: base, oidc, inviteCode }));
+  srv.on('request', createApp({ db, publicUrl: base, oidc, inviteCode, admins }));
   t.after(() => { for (const s of [srv, issuerServer, proxy]) { s.closeAllConnections(); s.close(); } });
   const client = () => {
     const jar = new Map();
@@ -115,4 +116,35 @@ test('連携を設定していない場合も、パスワード確認のうえ�
   const cookie = `sg=${createSession(db, 1)}`, del = async (password) => (await fetch(`${base}/account/delete`, { method: 'POST', headers: { cookie, origin: base }, body: new URLSearchParams({ email: 'a@siteguard.dev', password }) })).status;
   assert.equal(await del('wrong'), 403); assert.equal(await del('correct horse battery'), 200);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM users').get().n, 0);
+});
+test('プランごとの上限と、管理者だけのプラン切り替え', async (t) => {
+  const s = await setup(t, { admins: parseAdmins('Boss@vocalink.dev') }), c = s.client(), boss = s.client();
+  await c.register(); s.idp.user = { sub: 'boss', email: 'boss@vocalink.dev', email_verified: true }; await boss.register();
+  // 以前の版からの利用者も含め、最初は無料プラン
+  const { loc } = await c('/sites', { host: 'a.siteguard.dev' });
+  assert.match((await c('/sites', { host: 'b.siteguard.dev' })).text, /無料プランで登録できるサイトは1件まで/);
+  s.db.prepare('UPDATE sites SET verified_at = 1').run();
+  for (let i = 0; i < 3; i++) s.db.prepare('INSERT INTO scan_usage VALUES (1, ?)').run(Date.now());
+  assert.match((await c(`${loc}/scans`, { x: 1 })).text, /24時間に3回まで/);
+  for (let i = 1; i <= 7; i++) s.db.prepare("INSERT INTO scans (id,site_id,status,score,grade,findings,created_at) VALUES (?,1,'done',100,'A','[]',?)").run(i, Date.now() - (i === 1 ? 400 * 864e5 : 0));
+  const shown = async () => (await c(loc)).text.match(/scans\/\d+/g).length;
+  assert.equal(await shown(), 5); assert.equal((await c(`${loc}/scans/2`)).status, 403); assert.equal((await c(`${loc}/scans/3`)).status, 200);
+  // 管理者以外には管理画面が存在しない
+  assert.equal((await c('/admin')).status, 404); assert.equal((await c('/admin/users/1/plan', { plan: 'paid' })).status, 404); assert.equal((await s.client()('/admin')).status, 404);
+  assert.doesNotMatch((await c('/sites')).text, /\/admin/);
+  assert.match((await boss('/admin')).text, /a@vocalink\.dev/);
+  assert.equal((await boss('/admin/users/1/plan', { plan: 'constructor' })).status, 400);
+  assert.equal((await boss('/admin/users/1/plan', { plan: 'paid' })).status, 303);
+  assert.match((await c('/account')).text, /有料プラン/);
+  assert.equal((await c('/sites', { host: 'b.siteguard.dev' })).status, 303);
+  assert.equal(await shown(), 6, '1年より前の結果は出ない'); assert.equal((await c(`${loc}/scans/2`)).status, 200);
+  // 無料に戻しても、データは消えない
+  await boss('/admin/users/1/plan', { plan: 'free' });
+  assert.equal(await shown(), 5); assert.equal(s.db.prepare('SELECT COUNT(*) n FROM sites').get().n, 2); assert.equal(s.db.prepare('SELECT COUNT(*) n FROM scans').get().n, 7);
+});
+test('メールアドレスを確認できないログインでは、管理者になれない', async (t) => {
+  const db = openDb(':memory:'), srv = http.createServer(), base = `http://127.0.0.1:${await listen(srv)}`; t.after(() => { srv.closeAllConnections(); srv.close(); });
+  srv.on('request', createApp({ db, publicUrl: base, admins: parseAdmins('boss@vocalink.dev') }));
+  db.prepare("INSERT INTO users (id,email,password,created_at) VALUES (1,'boss@vocalink.dev','x',1)").run();
+  assert.equal((await fetch(`${base}/admin`, { headers: { cookie: `sg=${createSession(db, 1)}` } })).status, 404);
 });

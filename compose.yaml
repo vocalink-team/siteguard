@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     environment:
       PUBLIC_URL: https://${DOMAIN:?.envにDOMAINを設定してください}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       INVITE_CODE: ${INVITE_CODE:?.envにINVITE_CODEを設定してください}
       TRUST_PROXY: "1"
       VOCALINK_CLIENT_ID: ${VOCALINK_CLIENT_ID:-}

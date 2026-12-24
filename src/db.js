@@ -22,6 +22,7 @@ export function openDb(path) {
   `);
   // 以前の版で作られたデータベースにも列を足す
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'vocalink_id')) db.exec('ALTER TABLE users ADD COLUMN vocalink_id TEXT');
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'plan')) db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS users_vocalink ON users (vocalink_id);
     CREATE TABLE IF NOT EXISTS logins (id TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce TEXT NOT NULL, may_register INTEGER NOT NULL, expires_at INTEGER NOT NULL);

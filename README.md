@@ -22,6 +22,7 @@ npm start
 | `NODE_ENV` | 本番では `production` | なし |
 | `PORT` / `HOST` | 待ち受け先 | `3000` / `127.0.0.1` |
 | `TRUST_PROXY` | 手前にあるプロキシの台数 | `0` |
+| `ADMIN_EMAILS` | 管理画面(`/admin`)で利用者のプランを切り替えられる人のメールアドレス。カンマ区切り。VOCALINK ACCOUNTでのログインが必要 | なし |
 | `INVITE_CODE` | 新規登録に必要な招待コード。本番では必須 | なし |
 | `VOCALINK_CLIENT_ID` / `VOCALINK_CLIENT_SECRET` | VOCALINK ACCOUNTでのログイン。未設定なら独自のパスワードログインになる | なし |
 | `OPEN_REGISTRATION` | `yes` で誰でも登録可能にする | なし |

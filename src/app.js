@@ -5,14 +5,15 @@ import { createNet, normalizeHost } from './net.js';
 import { verifyOwnership } from './verify.js';
 import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
+import { PLANS, planOf } from './plans.js';
 import * as v from './views.js';
 
 const file = (p) => fileURLToPath(new URL(p, import.meta.url));
-export const LIMITS = { sites: 10, scansPerDay: 20, eventsPerSite: 5000, concurrency: 3 };
+export const LIMITS = { eventsPerSite: 5000, concurrency: 3 };
 export const GUARD_DEFAULTS = { mode: 'monitor', rateLimit: 300, loginLimit: 10, loginPaths: ['/login', '/signin', '/wp-login.php'], blockedIps: [] };
 const RULES = ['sqli', 'xss', 'traversal', 'command', 'jndi', 'probe', 'scanner', 'rate', 'login', 'blocklist', 'ban'];
 
-export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', oidc = null }) {
+export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', oidc = null, admins = new Set() }) {
   const app = express(), secure = publicUrl.startsWith('https:'), origin = new URL(publicUrl).origin;
   const COOKIE = secure ? '__Host-sg' : 'sg';
   app.disable('x-powered-by');
@@ -67,6 +68,8 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     if (!['GET', 'HEAD'].includes(req.method) && !own) return res.status(403).send(v.message('操作を受け付けられませんでした', 'ページを開き直してから、もう一度お試しください。'));
     const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`).exec(req.get('cookie') ?? '');
     req.token = m?.[1]; req.user = sessionUser(db, req.token);
+    // メールアドレスの持ち主だと確認できるVOCALINK ACCOUNTでのログインに限る
+    if (req.user) req.user.admin = Boolean(oidc && req.user.vocalink_id && admins.has(req.user.email));
     res.set('Cache-Control', 'no-store');
     next();
   });
@@ -167,7 +170,9 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
 
   // ---- 退会 ----
   const deleteLimit = new Limiter(10, 15 * 60e3);
-  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error });
+  const siteCount = (id) => db.prepare('SELECT COUNT(*) n FROM sites WHERE user_id = ?').get(id).n;
+  const scanCount = (id) => db.prepare('SELECT COUNT(*) n FROM scan_usage WHERE user_id = ? AND at > ?').get(id, Date.now() - 864e5).n;
+  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id) });
   app.get('/account', (req, res) => (req.user ? res.send(accountPage(req)) : res.redirect('/login')));
   app.post('/account/delete', async (req, res) => {
     if (!req.user) return res.redirect(303, '/login');
@@ -184,6 +189,16 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     res.send(v.deleted(Boolean(oidc)));
   });
 
+  // ---- 管理画面(管理者以外には、存在しないものとして扱う) ----
+  app.use('/admin', (req, res, next) => (req.user?.admin ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user))));
+  app.get('/admin', (req, res) => res.send(v.admin(req.user, db.prepare('SELECT u.id, u.email, u.plan, u.created_at, (SELECT COUNT(*) FROM sites s WHERE s.user_id = u.id) AS sites FROM users u ORDER BY u.id DESC LIMIT 500').all())));
+  app.post('/admin/users/:id/plan', (req, res) => {
+    const plan = field(req, 'plan');
+    if (!Object.hasOwn(PLANS, plan) || !/^\d{1,12}$/.test(req.params.id)) return res.status(400).send(v.message('変更できませんでした', '管理画面を開き直してください。', req.user));
+    db.prepare('UPDATE users SET plan = ? WHERE id = ?').run(plan, Number(req.params.id));
+    res.redirect(303, '/admin');
+  });
+
   app.use('/sites', (req, res, next) => (req.user ? next() : res.redirect(303, '/login')));
   const lastScan = db.prepare('SELECT * FROM scans WHERE site_id = ? ORDER BY id DESC LIMIT 1');
   const siteList = (req, extra) => v.sites(req.user, db.prepare('SELECT * FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id).map((s) => ({ ...s, guard, scan: lastScan.get(s.id), config: guardConfig(s) })), extra);
@@ -191,7 +206,8 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   app.post('/sites', (req, res) => {
     const value = field(req, 'host'), host = normalize(value), fail = (error) => res.status(400).send(siteList(req, { error, value: value.slice(0, 300) }));
     if (!host) return fail('公開されているドメイン名を入力してください。IPアドレスやポート番号付きのURLは登録できません。');
-    if (db.prepare('SELECT COUNT(*) n FROM sites WHERE user_id = ?').get(req.user.id).n >= LIMITS.sites) return fail(`登録できるサイトは${LIMITS.sites}件までです。`);
+    const plan = planOf(req.user);
+    if (siteCount(req.user.id) >= plan.sites) return fail(`${plan.name}で登録できるサイトは${plan.sites}件までです。`);
     const r = db.prepare('INSERT OR IGNORE INTO sites (user_id, host, token, created_at) VALUES (?,?,?,?)').run(req.user.id, host, `siteguard-verify=${randomToken(24)}`, Date.now());
     if (!r.changes) return fail('このサイトは登録済みです。');
     res.redirect(303, `/sites/${r.lastInsertRowid}`);
@@ -204,7 +220,12 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     return req.site ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user));
   });
 
-  const sitePage = (req, error) => v.site(req.user, req.site, db.prepare('SELECT * FROM scans WHERE site_id = ? ORDER BY id DESC LIMIT 20').all(req.site.id), { error });
+  // プランの範囲外になった診断結果は、消さずに見せないだけにする
+  const history = (req) => {
+    const p = planOf(req.user);
+    return db.prepare('SELECT * FROM scans WHERE site_id = ? AND created_at > ? ORDER BY id DESC LIMIT ?').all(req.site.id, p.historyDays ? Date.now() - p.historyDays * 864e5 : 0, p.history);
+  };
+  const sitePage = (req, error) => v.site(req.user, req.site, history(req), { error });
   app.get('/sites/:site', (req, res) => res.send(sitePage(req)));
   app.post('/sites/:site/delete', (req, res) => { db.prepare('DELETE FROM sites WHERE id = ?').run(req.site.id); res.redirect(303, '/sites'); });
 
@@ -245,7 +266,8 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     if (!req.site.verified_at) return fail(403, '先に所有確認を完了してください。');
     const active = db.prepare("SELECT id FROM scans WHERE site_id = ? AND status IN ('queued','running')").get(req.site.id);
     if (active) return res.redirect(303, `/sites/${req.site.id}/scans/${active.id}`);
-    if (db.prepare('SELECT COUNT(*) n FROM scan_usage WHERE user_id = ? AND at > ?').get(req.user.id, Date.now() - 864e5).n >= LIMITS.scansPerDay) return fail(429, `診断は24時間に${LIMITS.scansPerDay}回までです。`);
+    const plan = planOf(req.user);
+    if (scanCount(req.user.id) >= plan.scansPerDay) return fail(429, `${plan.name}で診断できるのは、24時間に${plan.scansPerDay}回までです。`);
     db.prepare('INSERT INTO scan_usage VALUES (?, ?)').run(req.user.id, Date.now());
     const id = Number(db.prepare("INSERT INTO scans (site_id, status, created_at) VALUES (?, 'queued', ?)").run(req.site.id, Date.now()).lastInsertRowid);
     queue.push(id); pump();
@@ -254,6 +276,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   app.get('/sites/:site/scans/:scan', (req, res) => {
     const s = /^\d{1,12}$/.test(req.params.scan) && db.prepare('SELECT * FROM scans WHERE id = ? AND site_id = ?').get(Number(req.params.scan), req.site.id);
     if (!s) return res.status(404).send(v.message('診断結果が見つかりません', 'URLを確認してください。', req.user));
+    if (!history(req).some((x) => x.id === s.id)) return res.status(403).send(v.message('この診断結果は表示できません', `${planOf(req.user).name}で見られる履歴は${planOf(req.user).historyText}です。`, req.user));
     if (['queued', 'running'].includes(s.status)) res.set('Refresh', '2');
     res.send(v.scanResult(req.user, req.site, s));
   });
