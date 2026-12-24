@@ -105,7 +105,7 @@ export const adminBackup = (user, { error, last }) => layout('バックアップ
 <div class="panel"><form method="post" action="/admin/backup" class="stack"><label>ファイルを開くためのパスワード<small>半角の英数字と「-」「_」で16文字以上</small><input type="password" name="password" required minlength="16" maxlength="100" autocomplete="new-password"></label>
 <label>もう一度入力<input type="password" name="again" required minlength="16" maxlength="100" autocomplete="new-password"></label>
 <p class="muted">パスワードはどこにも保存しません。忘れるとファイルを開けなくなるので、ファイルとは別の場所に控えてください。</p><button class="button">バックアップをダウンロードする</button></form></div>
-<h2>ファイルの扱い</h2><p>全員の診断結果(サイトの弱点)とDiscordのWebhook URLが入っています。ほかの人に渡したり、GitHubに置いたりしないでください。古いファイルは、退会した利用者の情報も含むので、いらなくなったら消してください。</p>
+<h2>ファイルの扱い</h2><p>全員の診断結果(サイトの弱点)とDiscordのWebhook URLが入っています。ほかの人に渡したり、GitHubに置いたりしないでください。<strong>取ってから90日を過ぎたファイルは消してください。</strong>退会した利用者の情報も含まれるため、プライバシーポリシーで90日以内に消すと約束します。</p>
 <h2>復元のしかた</h2><ol class="steps"><li>ファイルの名前を <code>restore.sgbackup</code> に変え、サーバーのデータベース(<code>siteguard.db</code>)と同じフォルダーに置きます。</li><li><code>.env</code> に <code>RESTORE_PASSWORD=</code> の行を足し、<code>=</code> のあとにパスワードを書きます。</li><li>サーバーを再起動します。ログに「バックアップから復元しました」と出れば完了です。</li><li><code>.env</code> の <code>RESTORE_PASSWORD</code> の行を消します。</li></ol>
 <p class="muted">今のデータがバックアップの時点に戻り、全員がログインし直しになります。戻す前のデータは、別の名前で同じフォルダーに残ります。</p>`, user);
 export const adminUser = (user, u, { error, scans, hosts }) => {
