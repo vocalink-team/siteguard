@@ -5,6 +5,19 @@ export const PLANS = {
 };
 /** 自動の定期診断の間隔(日) */
 export const SCHEDULES = { daily: ['毎日', 1], weekly: ['毎週', 7], off: ['しない', null] };
+const DAY = 864e5, JST = 9 * 3600e3;
+/**
+ * 次に自動で診断する時刻。自動で診断しないサイトはnull。
+ * 最後の診断(手動も含む)の日から数え、失敗したときは翌日にやり直す。hour(日本時間)を選んでいなければ、最後の診断と同じ時刻にする
+ */
+export function nextScanAt({ schedule, verified_at: verified }, last, hour = null) {
+  const days = Object.hasOwn(SCHEDULES, schedule) ? SCHEDULES[schedule][1] : null;
+  if (!days || !verified) return null;
+  const at = (t) => Math.floor((t + JST) / DAY) * DAY - JST + hour * 3600e3; // tと同じ日の、選んだ時刻
+  if (!last) return hour === null ? verified : at(verified) + (at(verified) < verified ? DAY : 0);
+  const wait = (last.status === 'failed' ? 1 : days) * DAY;
+  return hour === null ? last.created_at + wait : at(last.created_at) + wait;
+}
 /** 知らない値が入っていた場合は、無料プランとして扱う */
 export const planOf = (user) => (Object.hasOwn(PLANS, user?.plan ?? '') ? PLANS[user.plan] : PLANS.free);
 export const parseList = (s) => new Set(String(s ?? '').normalize('NFKC').split(/[\s,、"'「」<>]+/).filter(Boolean).map((x) => x.toLowerCase()));

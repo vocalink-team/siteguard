@@ -9,7 +9,7 @@ import { createInvite, findInvite, listInvites, registerWith, stopInvite, INVITE
 import { createBackup, validPassword } from './backup.js';
 import { NOTIFY, parseWebhook, describeScan } from './discord.js';
 import { EFFECTIVE } from './legal.js';
-import { PLANS, SCHEDULES, planOf } from './plans.js';
+import { PLANS, SCHEDULES, nextScanAt, planOf } from './plans.js';
 import { loginName } from './db.js';
 import * as v from './views.js';
 
@@ -180,8 +180,9 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   const deleteLimit = new Limiter(10, 15 * 60e3);
   const siteCount = (id) => db.prepare('SELECT COUNT(*) n FROM sites WHERE user_id = ?').get(id).n;
   const scanCount = (id) => db.prepare('SELECT COUNT(*) n FROM scan_usage WHERE user_id = ? AND at > ?').get(id, Date.now() - 864e5).n;
-  const ownSites = (req) => db.prepare('SELECT id, host, verified_at, schedule FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id);
-  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError, notify FROM users WHERE id = ?').get(req.user.id), list: ownSites(req), saved: !error && req.query.saved === '1' });
+  const lastScan = db.prepare('SELECT * FROM scans WHERE site_id = ? ORDER BY id DESC LIMIT 1');
+  const ownSites = (req) => db.prepare('SELECT id, host, verified_at, schedule FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id).map((s) => ({ ...s, last: lastScan.get(s.id) }));
+  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError, notify, scan_hour AS hour FROM users WHERE id = ?').get(req.user.id), list: ownSites(req), saved: !error && req.query.saved === '1' });
   app.get('/account', (req, res) => (req.user ? res.send(accountPage(req)) : res.redirect('/login')));
   // ---- Discord通知の送り先 ----
   const webhookLimit = new Limiter(10, 15 * 60e3);
@@ -202,11 +203,12 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     if (!req.user) return res.redirect(303, '/login');
     if (!planOf(req.user).schedule) return res.status(403).send(accountPage(req, '自動の定期診断とDiscord通知は、有料プランで使えます。'));
     // 送られてきた項目だけを変える。1つでもおかしければ、何も保存しない
-    const changes = ownSites(req).map((s) => [s.id, field(req, `site_${s.id}`)]).filter(([, x]) => x), mode = field(req, 'notify');
-    if (changes.some(([, x]) => !Object.hasOwn(SCHEDULES, x)) || (mode && !Object.hasOwn(NOTIFY, mode))) return res.status(400).send(accountPage(req, '保存できませんでした。画面を開き直して、もう一度選んでください。'));
+    const changes = ownSites(req).map((s) => [s.id, field(req, `site_${s.id}`)]).filter(([, x]) => x), mode = field(req, 'notify'), hour = field(req, 'hour'); // hourは0〜23か、時刻を決めない場合のany
+    if ((hour && hour !== 'any' && !/^(?:1?\d|2[0-3])$/.test(hour)) || changes.some(([, x]) => !Object.hasOwn(SCHEDULES, x)) || (mode && !Object.hasOwn(NOTIFY, mode))) return res.status(400).send(accountPage(req, '保存できませんでした。画面を開き直して、もう一度選んでください。'));
     db.exec('BEGIN');
     try {
       for (const [id, x] of changes) db.prepare('UPDATE sites SET schedule = ? WHERE id = ?').run(x, id);
+      if (hour) db.prepare('UPDATE users SET scan_hour = ? WHERE id = ?').run(hour === 'any' ? null : Number(hour), req.user.id);
       if (mode) db.prepare('UPDATE users SET notify = ? WHERE id = ?').run(mode, req.user.id);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -309,7 +311,6 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   });
 
   app.use('/sites', (req, res, next) => (req.user ? next() : res.redirect(303, '/login')));
-  const lastScan = db.prepare('SELECT * FROM scans WHERE site_id = ? ORDER BY id DESC LIMIT 1');
   const siteList = (req, extra) => v.sites(req.user, db.prepare('SELECT * FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id).map((s) => ({ ...s, guard, scan: lastScan.get(s.id), config: guardConfig(s) })), extra);
   app.get('/sites', (req, res) => res.send(siteList(req)));
   app.post('/sites', (req, res) => {
@@ -334,7 +335,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     const p = planOf(req.user);
     return db.prepare('SELECT * FROM scans WHERE site_id = ? AND created_at > ? ORDER BY id DESC LIMIT ?').all(req.site.id, p.historyDays ? Date.now() - p.historyDays * 864e5 : 0, p.history);
   };
-  const sitePage = (req, error) => v.site(req.user, req.site, history(req), { error, webhook: Boolean(db.prepare('SELECT webhook FROM users WHERE id = ?').get(req.user.id).webhook) });
+  const sitePage = (req, error) => v.site(req.user, req.site, history(req), { error, ...db.prepare('SELECT webhook IS NOT NULL AS webhook, scan_hour AS hour FROM users WHERE id = ?').get(req.user.id) });
   app.get('/sites/:site', (req, res) => res.send(sitePage(req)));
   app.post('/sites/:site/delete', (req, res) => { db.prepare('DELETE FROM sites WHERE id = ?').run(req.site.id); res.redirect(303, '/sites'); });
 
@@ -399,14 +400,14 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     const problem = r.ok ? null : r.gone ? 'Discord側でWebhookが削除されたため、登録を外しました。もう一度登録してください。' : '前回の通知をDiscordに送信できませんでした。';
     db.prepare('UPDATE users SET webhook = ?, webhook_error = ? WHERE id = ? AND webhook = ?').run(r.gone ? null : c.webhook, problem, c.user_id, c.webhook);
   }
-  /** 予定の時刻を過ぎたサイトを診断する。1分ごとに呼ばれる。最後の診断(手動も含む)から数え、失敗したときは翌日にやり直す */
+  /** 予定の時刻(nextScanAt)を過ぎたサイトを診断する。1分ごとに呼ばれる */
   app.locals.runDue = (now = Date.now()) => {
-    const paid = Object.keys(PLANS).filter((k) => PLANS[k].schedule), days = (d) => now - d * 864e5;
-    const due = db.prepare(`SELECT s.id, c.created_at AS at, c.status FROM sites s JOIN users u ON u.id = s.user_id
+    const paid = Object.keys(PLANS).filter((k) => PLANS[k].schedule);
+    const due = db.prepare(`SELECT s.id, s.schedule, s.verified_at, u.scan_hour, c.created_at, c.status FROM sites s JOIN users u ON u.id = s.user_id
       LEFT JOIN scans c ON c.id = (SELECT MAX(id) FROM scans WHERE site_id = s.id)
-      WHERE s.verified_at IS NOT NULL AND u.suspended = 0 AND u.plan IN (${paid.map(() => '?').join(',')})
-        AND (c.id IS NULL OR (c.status NOT IN ('queued','running') AND ((s.schedule = 'daily' AND c.created_at <= ?) OR (s.schedule = 'weekly' AND (c.created_at <= ? OR (c.status = 'failed' AND c.created_at <= ?))))))
-        AND s.schedule IN ('daily','weekly') ORDER BY c.created_at LIMIT 20`).all(...paid, days(1), days(7), days(1));
+      WHERE s.verified_at IS NOT NULL AND u.suspended = 0 AND u.plan IN (${paid.map(() => '?').join(',')}) AND s.schedule <> 'off'
+        AND (c.id IS NULL OR c.status NOT IN ('queued','running'))`).all(...paid)
+      .map((s) => ({ id: s.id, at: nextScanAt(s, s.status ? s : null, s.scan_hour) })).filter((s) => s.at !== null && s.at <= now).sort((a, b) => a.at - b.at).slice(0, 20);
     for (const s of due) queue.push(Number(db.prepare("INSERT INTO scans (site_id, status, created_at, auto) VALUES (?, 'queued', ?, 1)").run(s.id, now).lastInsertRowid));
     pump();
     return due.length;

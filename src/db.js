@@ -25,7 +25,7 @@ export function openDb(path) {
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'plan')) db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'");
   for (const [table, name, type] of [
     ['sites', 'schedule', "TEXT NOT NULL DEFAULT 'weekly'"], ['scans', 'auto', 'INTEGER NOT NULL DEFAULT 0'],
-    ['users', 'webhook', 'TEXT'], ['users', 'webhook_error', 'TEXT'], ['users', 'notify', "TEXT NOT NULL DEFAULT 'worse'"],
+    ['users', 'webhook', 'TEXT'], ['users', 'webhook_error', 'TEXT'], ['users', 'scan_hour', 'INTEGER'], ['users', 'notify', "TEXT NOT NULL DEFAULT 'worse'"],
     ['users', 'admin', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'suspended', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'memo', "TEXT NOT NULL DEFAULT ''"],
   ]) if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   db.exec('PRAGMA secure_delete = ON'); // 消したデータをファイルの空き領域に残さない

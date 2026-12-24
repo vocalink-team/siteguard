@@ -4,7 +4,7 @@ import { FILE_PATH, TXT_PREFIX } from './verify.js';
 import { EFFECTIVE, LEGAL } from './legal.js';
 import { INVITE_DAYS, INVITE_USES } from './invites.js';
 import { NOTIFY } from './discord.js';
-import { PLANS, SCHEDULES, planOf } from './plans.js';
+import { PLANS, SCHEDULES, nextScanAt, planOf } from './plans.js';
 import { ACCOUNT_URL } from './oidc.js';
 
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -77,8 +77,8 @@ export const legal = (user, kind) => {
 };
 export const goVocalink = (url) => layout('移動しています', html`${head('VOCALINK ACCOUNT', '移動しています')}<div class="panel"><p>VOCALINK ACCOUNTに移動します。</p><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
 const userName = (u) => u.vocalink_id ?? u.email;
-export const account = (user, { vocalink, error, sites, scans, webhook, webhookError, notify, list, saved }) => layout('設定', html`${head('SiteGuard', '設定')}${alert(error)}${saved && html`<p class="saved" role="status">保存しました。</p>`}
-${settingsPanel(user, list, webhook, notify)}${webhookPanel(user, webhook, webhookError)}${planPanel(user, sites, scans)}<section class="panel"><h2>アカウント</h2>
+export const account = (user, { vocalink, error, sites, scans, webhook, webhookError, notify, hour, list, saved }) => layout('設定', html`${head('SiteGuard', '設定')}${alert(error)}${saved && html`<p class="saved" role="status">保存しました。</p>`}
+${settingsPanel(user, list, webhook, notify, hour)}${webhookPanel(user, webhook, webhookError)}${planPanel(user, sites, scans)}<section class="panel"><h2>アカウント</h2>
 <dl class="options-dl"><dt>${vocalink ? '利用者番号' : 'メールアドレス'}</dt><dd class="host">${userName(user)}</dd></dl>
 ${vocalink && html`<p>SiteGuardは、メールアドレスを受け取らず、この番号だけで利用者を見分けます。メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
 </section><section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。サーバー会社のバックアップには、その後もしばらく残ることがあります。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
@@ -90,11 +90,13 @@ function planPanel(user, sites, scans) {
   return html`<section class="panel"><h2>${p.name}</h2><dl class="options-dl plan"><dt>登録サイト</dt><dd>${sites} / ${p.sites}件</dd><dt>24時間以内の診断</dt><dd>${scans} / ${p.scansPerDay}回</dd><dt>診断の履歴</dt><dd>${p.historyText}</dd><dt>自動の定期診断と通知</dt><dd>${p.schedule ? 'あり' : 'なし'}</dd></dl>${p === PLANS.free && html`<p>有料プランは準備中です。</p>`}</section>`;
 }
 /** 全サイトの定期診断と通知を、1つのフォームでまとめて保存する */
-function settingsPanel(user, list, webhook, notify) {
+const nextText = (s, last, hour) => { const t = nextScanAt(s, last, hour); return t === null ? '' : t <= Date.now() ? '次はまもなく' : `次は ${when(t)} ごろ`; };
+function settingsPanel(user, list, webhook, notify, hour) {
   if (!planOf(user).schedule) return html`<section class="panel"><h2>定期診断と通知</h2><p>自動の定期診断とDiscord通知は、有料プランで使えます。</p></section>`;
   if (!list.length && !webhook) return html`<section class="panel"><h2>定期診断と通知</h2><p><a href="/sites">サイトを追加</a>すると、ここで定期診断の間隔を選べます。</p></section>`;
   return html`<section class="panel"><h2>定期診断と通知</h2><form method="post" action="/account/settings" class="stack">
-${list.map((s) => html`<label class="site-row"><span class="host">${s.host}${!s.verified_at && html`<small>所有確認が済むと始まります</small>`}</span><select name="site_${s.id}">${Object.entries(SCHEDULES).map(([k, [name]]) => (s.schedule === k ? html`<option value="${k}" selected>${name}</option>` : html`<option value="${k}">${name}</option>`))}</select></label>`)}
+${list.map((s) => html`<label class="site-row"><span class="host">${s.host}<small>${s.verified_at ? nextText(s, s.last, hour) : '所有確認が済むと始まります'}</small></span><select name="site_${s.id}">${Object.entries(SCHEDULES).map(([k, [name]]) => (s.schedule === k ? html`<option value="${k}" selected>${name}</option>` : html`<option value="${k}">${name}</option>`))}</select></label>`)}
+${list.length > 0 && html`<label class="site-row"><span>始める時刻<small>日本時間。全サイト共通です</small></span><select name="hour"><option value="any">決めない</option>${Array.from({ length: 24 }, (_, h) => (h === hour ? html`<option value="${h}" selected>${h}時</option>` : html`<option value="${h}">${h}時</option>`))}</select></label>`}
 ${webhook && html`<fieldset class="choices"><legend>Discordに通知するとき</legend>${Object.entries(NOTIFY).map(([k, name]) => html`<label class="check"><input type="radio" name="notify" value="${k}" ${notify === k && html`checked`}><span>${name}</span></label>`)}</fieldset>`}
 <button class="button">まとめて保存する</button></form></section>`;
 }
@@ -157,15 +159,14 @@ ${list.length ? html`<ul class="rows">${list.map((s) => html`<li>${gradeMark(s.s
 
 const siteHead = (s, tab) => html`<p class="crumb"><a href="/sites">← サイト一覧</a></p><h1 class="host">${s.host}</h1>${s.guard && html`<nav class="tabs"><a href="/sites/${s.id}" ${tab === 'scan' && html`aria-current="page"`}>診断</a><a href="/sites/${s.id}/guard" ${tab === 'guard' && html`aria-current="page"`}>防御</a></nav>`}`;
 
-function schedulePanel(user, s, last, webhook) {
+function schedulePanel(user, s, last, webhook, hour) {
   if (!planOf(user).schedule) return html`<p class="muted note">自動の定期診断とDiscord通知は、有料プランで使えます。</p>`;
-  const days = last?.status === 'failed' ? 1 : SCHEDULES[s.schedule]?.[1];
   return html`<h2>自動の定期診断</h2><form method="post" action="/sites/${s.id}/schedule" class="actionbar"><fieldset class="choices"><legend>間隔</legend>${Object.entries(SCHEDULES).map(([k, [name]]) => html`<label class="check"><input type="radio" name="schedule" value="${k}" ${s.schedule === k && html`checked`}><span>${name}</span></label>`)}</fieldset><button class="button ghost">保存する</button></form>
-<p class="muted">${s.schedule === 'off' ? '自動では診断しません。' : `次の診断は${last ? `${when(last.created_at + days * 864e5)} ごろ` : 'まもなく'}です。1日の診断回数には数えません。`}${s.schedule !== 'off' && !webhook && html`結果をDiscordで受け取るには、<a href="/account">設定画面</a>でDiscord通知を登録してください。`}</p>`;
+<p class="muted">${s.schedule === 'off' ? '自動では診断しません。' : html`${nextText(s, last, hour)}です。1日の診断回数には数えません。時刻は<a href="/account">設定画面</a>で選べます。`}${s.schedule !== 'off' && !webhook && html`結果をDiscordで受け取るには、<a href="/account">設定画面</a>でDiscord通知を登録してください。`}</p>`;
 }
-export const site = (user, s, scans, { error, webhook } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
+export const site = (user, s, scans, { error, webhook, hour = null } = {}) => layout(s.host, html`${siteHead(s, 'scan')}${alert(error)}
 ${s.verified_at ? html`<form method="post" action="/sites/${s.id}/scans" class="actionbar"><p>診断には数十秒かかることがあります。サイトの内容は変更しません。</p><button class="button">診断を始める</button></form>
-${schedulePanel(user, s, scans[0], webhook)}<h2>診断の履歴 <small>${planOf(user).historyText}まで表示</small></h2>${scans.length ? html`<ul class="rows">${scans.map((c) => html`<li>${gradeMark(c)}<div class="grow"><a href="/sites/${s.id}/scans/${c.id}">${when(c.created_at)} の診断</a><span class="muted">${c.auto === 1 && '自動、'}${c.status === 'done' ? `${c.score}点、改善点${JSON.parse(c.findings).filter((f) => f.severity !== 'info').length}件` : STATUS[c.status]}</span></div></li>`)}</ul>` : html`<p class="empty">まだ診断していません。</p>`}`
+${schedulePanel(user, s, scans[0], webhook, hour)}<h2>診断の履歴 <small>${planOf(user).historyText}まで表示</small></h2>${scans.length ? html`<ul class="rows">${scans.map((c) => html`<li>${gradeMark(c)}<div class="grow"><a href="/sites/${s.id}/scans/${c.id}">${when(c.created_at)} の診断</a><span class="muted">${c.auto === 1 && '自動、'}${c.status === 'done' ? `${c.score}点、改善点${JSON.parse(c.findings).filter((f) => f.severity !== 'info').length}件` : STATUS[c.status]}</span></div></li>`)}</ul>` : html`<p class="empty">まだ診断していません。</p>`}`
     : html`<h2>所有確認</h2><p>このサイトの管理者であることを確認します。次のどちらか一方を設定してください。確認後も診断のたびに調べるので、設定は残しておいてください。</p>
 <div class="options"><section><h3>DNSに追加する</h3><dl><dt>種類</dt><dd><code>TXT</code></dd><dt>名前</dt><dd><code>${TXT_PREFIX}${s.host}</code></dd><dt>値</dt><dd><code>${s.token}</code></dd></dl></section>
 <section><h3>ファイルを置く</h3><dl><dt>場所</dt><dd><code>${FILE_PATH}</code></dd><dt>内容</dt><dd><code>${s.token}</code></dd></dl></section></div>

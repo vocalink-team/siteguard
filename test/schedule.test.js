@@ -12,6 +12,7 @@ import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createNet } from '../src/net.js';
 import { createSession } from '../src/auth.js';
+import { nextScanAt } from '../src/plans.js';
 import { createDiscord, parseWebhook, describeScan } from '../src/discord.js';
 
 const DAY = 864e5, HOOK = `https://discord.com/api/webhooks/123456789012345678/${'a'.repeat(68)}`;
@@ -99,6 +100,22 @@ test('設定画面で、全サイトの間隔と通知をまとめて保存す�
   assert.equal(get(), 'daily,off,weekly', '一部だけ保存しない');
   assert.match((await s.go('/account?saved=1')).text, /保存しました/);
   s.db.exec("UPDATE users SET plan='free'"); assert.equal((await s.go('/account/settings', { site_1: 'off' })).status, 403); assert.equal(get(), 'daily,off,weekly');
+});
+
+test('選んだ時刻(日本時間)に始める', async (t) => {
+  const at = (x) => Date.parse(`${x}+09:00`), next = (schedule, last, hour, status = 'done') => nextScanAt({ schedule, verified_at: at('2026-12-01T10:00') }, last && { created_at: at(last), status }, hour);
+  for (const [got, want, name] of [
+    [next('daily', '2026-12-24T15:30', 9), '2026-12-25T09:00', '夕方に手動で診断しても、翌朝の時刻は変わらない'], [next('daily', '2026-12-25T09:01', 9), '2026-12-26T09:00', '始まりが遅れても、ずれていかない'],
+    [next('daily', '2026-12-24T00:30', 0), '2026-12-25T00:00', '日付は日本時間で数える'], [next('daily', '2026-12-24T08:59', 23), '2026-12-25T23:00', '23時'], [next('weekly', '2026-12-24T15:30', 9), '2026-12-31T09:00', '毎週'],
+    [next('weekly', '2026-12-24T09:00', 9, 'failed'), '2026-12-25T09:00', '失敗したら翌日'], [next('daily', '2026-12-24T15:30', null), '2026-12-25T15:30', '決めない'],
+    [next('daily', null, 9), '2026-12-02T09:00', '初回は確認後の最初の時刻'], [next('daily', null, 11), '2026-12-01T11:00', '初回、同じ日']]) assert.equal(got, at(want), name);
+  assert.equal(next('off', '2026-12-24T15:30', 9), null);
+  const s = await start(t), hour = () => s.db.prepare('SELECT scan_hour h FROM users').get().h;
+  assert.equal((await s.go('/account/settings', { hour: '9', site_1: 'daily' })).status, 303); assert.equal(hour(), 9);
+  for (const x of ['24', '-1', '9.5', 'x', ' ']) { const r = await s.go('/account/settings', { hour: x }); assert.equal(hour(), 9, `${x} ${r.status}`); }
+  s.db.prepare("INSERT INTO scans (site_id,status,findings,score,created_at) VALUES (1,'done','[]',100,?)").run(at('2026-12-24T15:30'));
+  assert.equal(await s.due(at('2026-12-25T08:59')), 0); assert.equal(await s.due(at('2026-12-25T09:00')), 1); assert.equal(await s.due(at('2026-12-25T09:05')), 0);
+  assert.equal((await s.go('/account/settings', { hour: 'any' })).status, 303); assert.equal(hour(), null);
 });
 
 test('Discordには検証済みの接続だけで送り、必要なら中継サーバーを使う', async (t) => {
