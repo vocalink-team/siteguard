@@ -59,3 +59,10 @@ test('どの1分間でも、新しい接続の数が上限を超えない', asyn
   assert.ok(at[13] - at[0] >= 850, '上限を超えた分は待つ');
   for (let i = 4; i < 14; i++) assert.ok(at[i] - at[i - 4] > 250, `${i}件目`);
 });
+
+test('SiteGuard自身の所有確認ファイルを公開し、ほかの隠しファイルは公開しない', async (t) => {
+  const srv = http.createServer(), port = await new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok(srv.address().port))), base = `http://127.0.0.1:${port}`;
+  t.after(() => { srv.closeAllConnections(); srv.close(); }); srv.on('request', createApp({ db: openDb(':memory:'), publicUrl: base }));
+  const r = await fetch(`${base}/.well-known/siteguard-verify.txt`); assert.equal(r.status, 200); assert.match((await r.text()).trim(), /^siteguard-verify=[\w-]{32}$/);
+  for (const p of ['/.env', '/.git/HEAD', '/.well-known/../../.env.example', '/.well-known/%2e%2e/%2e%2e/.env.example', '/.well-known/']) assert.equal((await fetch(base + p)).status, 404, p);
+});

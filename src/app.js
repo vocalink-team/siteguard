@@ -32,6 +32,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     next();
   });
   app.use(express.static(file('../public'), { index: false }));
+  app.use('/.well-known', express.static(file('../public/.well-known'), { index: false })); // SiteGuard自身を診断するための所有確認ファイル
   // 防御機能は準備中。guardが無効な間は、関係する画面もAPIも存在しないものとして扱う
   if (!guard) app.use(['/downloads', '/api/guard', '/sites/:id/guard'], (req, res) => res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。')));
   app.get('/downloads/siteguard.cjs', (req, res) => res.download(file('../guard/siteguard.cjs')));
