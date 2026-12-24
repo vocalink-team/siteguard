@@ -180,7 +180,8 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   const deleteLimit = new Limiter(10, 15 * 60e3);
   const siteCount = (id) => db.prepare('SELECT COUNT(*) n FROM sites WHERE user_id = ?').get(id).n;
   const scanCount = (id) => db.prepare('SELECT COUNT(*) n FROM scan_usage WHERE user_id = ? AND at > ?').get(id, Date.now() - 864e5).n;
-  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError, notify FROM users WHERE id = ?').get(req.user.id) });
+  const ownSites = (req) => db.prepare('SELECT id, host, verified_at, schedule FROM sites WHERE user_id = ? ORDER BY id').all(req.user.id);
+  const accountPage = (req, error) => v.account(req.user, { vocalink: Boolean(oidc), error, sites: siteCount(req.user.id), scans: scanCount(req.user.id), ...db.prepare('SELECT webhook, webhook_error AS webhookError, notify FROM users WHERE id = ?').get(req.user.id), list: ownSites(req), saved: !error && req.query.saved === '1' });
   app.get('/account', (req, res) => (req.user ? res.send(accountPage(req)) : res.redirect('/login')));
   // ---- Discord通知の送り先 ----
   const webhookLimit = new Limiter(10, 15 * 60e3);
@@ -197,12 +198,19 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     db.prepare('UPDATE users SET webhook = ?, webhook_error = NULL WHERE id = ?').run(url, req.user.id);
     res.redirect(303, '/account');
   });
-  app.post('/account/notify', (req, res) => {
+  app.post('/account/settings', (req, res) => {
     if (!req.user) return res.redirect(303, '/login');
-    const mode = field(req, 'notify');
-    if (!Object.hasOwn(NOTIFY, mode)) return res.status(400).send(accountPage(req, '通知するときを選んでください。'));
-    db.prepare('UPDATE users SET notify = ? WHERE id = ?').run(mode, req.user.id);
-    res.redirect(303, '/account');
+    if (!planOf(req.user).schedule) return res.status(403).send(accountPage(req, '自動の定期診断とDiscord通知は、有料プランで使えます。'));
+    // 送られてきた項目だけを変える。1つでもおかしければ、何も保存しない
+    const changes = ownSites(req).map((s) => [s.id, field(req, `site_${s.id}`)]).filter(([, x]) => x), mode = field(req, 'notify');
+    if (changes.some(([, x]) => !Object.hasOwn(SCHEDULES, x)) || (mode && !Object.hasOwn(NOTIFY, mode))) return res.status(400).send(accountPage(req, '保存できませんでした。画面を開き直して、もう一度選んでください。'));
+    db.exec('BEGIN');
+    try {
+      for (const [id, x] of changes) db.prepare('UPDATE sites SET schedule = ? WHERE id = ?').run(x, id);
+      if (mode) db.prepare('UPDATE users SET notify = ? WHERE id = ?').run(mode, req.user.id);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.redirect(303, '/account?saved=1');
   });
   app.post('/account/webhook/delete', (req, res) => {
     if (!req.user) return res.redirect(303, '/login');
@@ -387,7 +395,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     if (!text) return;
     let r = await notify(c.webhook, text);
     if (!r.ok && !r.gone) r = await notify(c.webhook, text);
-    // 送れなかったことは、アカウント画面で知らせる。消されたWebhookは登録を外す
+    // 送れなかったことは、設定画面で知らせる。消されたWebhookは登録を外す
     const problem = r.ok ? null : r.gone ? 'Discord側でWebhookが削除されたため、登録を外しました。もう一度登録してください。' : '前回の通知をDiscordに送信できませんでした。';
     db.prepare('UPDATE users SET webhook = ?, webhook_error = ? WHERE id = ? AND webhook = ?').run(r.gone ? null : c.webhook, problem, c.user_id, c.webhook);
   }

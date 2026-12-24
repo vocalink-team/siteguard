@@ -12,5 +12,5 @@ export const parseList = (s) => new Set(String(s ?? '').normalize('NFKC').split(
 export function adminStatus(db, admins, oidc) {
   if (!oidc) return 'VOCALINK ACCOUNTとの連携が設定されていないため、管理画面は使えません';
   const n = db.prepare('SELECT vocalink_id, admin FROM users WHERE vocalink_id IS NOT NULL').all().filter((u) => u.admin || admins.has(u.vocalink_id)).length;
-  return n ? `管理画面を使える利用者は${n}人です` : 'まだいません。アカウント画面の利用者番号をADMIN_IDSに設定してください';
+  return n ? `管理画面を使える利用者は${n}人です` : 'まだいません。設定画面の利用者番号をADMIN_IDSに設定してください';
 }

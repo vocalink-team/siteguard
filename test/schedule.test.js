@@ -80,12 +80,25 @@ test('悪くなったときだけ通知し、弱点の名前や秘密は書か�
 test('「診断のたびに」を選ぶと、手動の診断や変化がないときも通知する', async (t) => {
   const s = await start(t), manual = async () => { const n = s.last()?.id; await s.go('/sites/1/scans', { x: 1 }); await until(() => s.last().id !== n && ['done', 'failed'].includes(s.last().status)); await new Promise((r) => setTimeout(r, 40)); };
   s.db.prepare('UPDATE users SET webhook = ?').run(HOOK); s.env = true;
-  assert.equal((await s.go('/account/notify', { notify: 'constructor' })).status, 400); assert.equal((await s.go('/account/notify', { notify: 'always' })).status, 303);
+  assert.equal((await s.go('/account/settings', { notify: 'constructor' })).status, 400); assert.equal((await s.go('/account/settings', { notify: 'always' })).status, 303);
   await manual(); assert.equal(s.sent.length, 1); assert.match(s.sent[0][1], /の診断で、新しい問題/); assert.doesNotMatch(s.sent[0][1], /topsecret|環境設定|\.env/);
   await manual(); assert.equal(s.sent.length, 2); assert.match(s.sent[1][1], /新しい問題はありません/); assert.match(s.sent[1][1], /合計: 緊急 1件/);
   s.age(8); await s.due(); assert.equal(s.sent.length, 3); assert.match(s.sent[2][1], /定期診断が終わりました/);
   s.db.exec("UPDATE users SET plan='free'"); await manual(); assert.equal(s.sent.length, 3, '無料プランでは送らない');
   s.db.exec("UPDATE users SET plan='paid'"); s.token = 'gone'; await manual(); assert.match(s.sent[3][1], /の診断に失敗しました/);
+});
+
+test('設定画面で、全サイトの間隔と通知をまとめて保存する', async (t) => {
+  const s = await start(t), get = () => s.db.prepare('SELECT schedule FROM sites ORDER BY id').all().map((x) => x.schedule).join();
+  s.db.exec("INSERT INTO users (id,email,password,created_at,plan) VALUES (2,'b','',1,'paid'); INSERT INTO sites (id,user_id,host,token,created_at) VALUES (2,1,'b.siteguard.dev','x',1),(3,2,'c.siteguard.dev','x',1)");
+  s.db.prepare('UPDATE users SET webhook = ?').run(HOOK);
+  const page = (await s.go('/account')).text; assert.match(page, /name="site_1"/); assert.match(page, /name="site_2"/); assert.doesNotMatch(page, /site_3|c\.siteguard/);
+  assert.equal((await s.go('/account/settings', { site_1: 'daily', site_2: 'off', site_3: 'off', notify: 'always' })).status, 303);
+  assert.equal(get(), 'daily,off,weekly', '他人のサイトは変えない'); assert.deepEqual(s.db.prepare('SELECT notify FROM users ORDER BY id').all().map((x) => x.notify), ['always', 'worse']);
+  for (const bad of [{ site_1: 'off', site_2: 'x' }, { site_1: 'off', notify: 'toString' }]) assert.equal((await s.go('/account/settings', bad)).status, 400);
+  assert.equal(get(), 'daily,off,weekly', '一部だけ保存しない');
+  assert.match((await s.go('/account?saved=1')).text, /保存しました/);
+  s.db.exec("UPDATE users SET plan='free'"); assert.equal((await s.go('/account/settings', { site_1: 'off' })).status, 403); assert.equal(get(), 'daily,off,weekly');
 });
 
 test('Discordには検証済みの接続だけで送り、必要なら中継サーバーを使う', async (t) => {
