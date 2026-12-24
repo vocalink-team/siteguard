@@ -23,6 +23,7 @@ npm start
 | `PORT` / `HOST` | 待ち受け先 | `3000` / `127.0.0.1` |
 | `TRUST_PROXY` | 手前にあるプロキシの台数 | `0` |
 | `ADMIN_IDS` | 管理画面(`/admin`)で利用者のプラン変更、停止、削除ができる人の利用者番号。アカウント画面に表示される。カンマ区切り | なし |
+| `RESTORE_PASSWORD` | データベースと同じフォルダーの`restore.sgbackup`から復元するときだけ設定する | なし |
 | `INVITE_CODE` | 新規登録に必要な招待コード。本番では必須 | なし |
 | `VOCALINK_CLIENT_ID` / `VOCALINK_CLIENT_SECRET` | VOCALINK ACCOUNTでのログイン。未設定なら独自のパスワードログインになる | なし |
 | `OPEN_REGISTRATION` | `yes` で誰でも登録可能にする | なし |
@@ -76,6 +77,7 @@ SiteGuardはVOCALINK ACCOUNTからメールアドレスを受け取らず、利�
 
 - `src/net.js` 外部への通信。内部ネットワークへの接続を防ぐ。診断の通信は必ずここを通す
 - `src/oidc.js` VOCALINK ACCOUNTでのログイン
+- `src/backup.js` 暗号化したバックアップと復元。手順は管理者画面の「バックアップ」に表示する
 - `src/discord.js` Discordへの通知
 - `src/plans.js` プランごとの上限と定期診断の間隔
 - `src/legal.js` 利用規約とプライバシーポリシー。`EFFECTIVE`に日付を入れると公開される。保存する情報や期間を変えたら必ず直す

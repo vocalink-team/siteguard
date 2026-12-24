@@ -93,13 +93,21 @@ ${webhook ? html`<p><b>登録済み</b>(Webhook ID ${webhook.split('/').at(-2)})
 const mb = (n) => `${Math.max(1, Math.round(n / 1048576))}MB`;
 const stat = (label, value, note) => html`<div class="card"><p class="muted">${label}</p><p class="value">${value}</p><p class="muted">${note}</p></div>`;
 const planPill = (u) => pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name]);
-export const admin = (user, { q, list, more, stats: s, failures }) => layout('管理者画面', html`${head('Admin', '管理者画面')}
+export const admin = (user, { q, list, more, stats: s, failures, backup }) => layout('管理者画面', html`${head('Admin', '管理者画面')}
 <div class="stats">${stat('利用者', `${s.users}人`, `有料 ${s.paid}人、無料 ${s.users - s.paid}人`)}${stat('登録サイト', `${s.sites}件`, `所有確認済み ${s.verified}件`)}${stat('24時間の診断', `${s.scans}回`, `失敗 ${s.failed}回、実行中 ${s.active}件`)}${stat('サーバーのメモリ', mb(s.memory), `データ ${mb(s.disk)}、${when(s.since)} に起動`)}</div>
-${!EFFECTIVE && html`<p class="note">規約の下書き: <a href="/terms">利用規約</a>、<a href="/privacy">プライバシーポリシー</a>(管理者だけに表示)</p>`}<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
+<p class="note"><a href="/admin/backup">バックアップ</a>: ${backup ? `最後に取ったのは ${when(backup)}` : 'まだ取っていません'}</p>${!EFFECTIVE && html`<p>規約の下書き: <a href="/terms">利用規約</a>、<a href="/privacy">プライバシーポリシー</a>(管理者だけに表示)</p>`}<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
 ${list.length ? html`<ul class="rows users">${list.map((u) => html`<li><div class="grow"><a class="host" href="/admin/users/${u.id}">${u.memo || userName(u)}</a><span class="muted host">${u.memo && html`${userName(u)}<br>`}${u.id === user.id && 'あなた、'}サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${u.suspended === 1 && pill(['warn', '停止中'])}${planPill(u)}</li>`)}</ul>` : html`<p class="empty">一致する利用者はいません。</p>`}
 ${more && html`<p class="muted">新しい順に200人まで表示しています。ほかの利用者は検索してください。</p>`}
 <h2>最近の診断の失敗</h2>${failures.length ? html`<ul class="rows">${failures.map((f) => html`<li><div class="grow"><a class="host" href="/admin/users/${f.user_id}">${f.host}</a><span class="muted">${when(f.created_at)} ${f.error}</span></div></li>`)}</ul>` : html`<p class="empty">失敗した診断はありません。</p>`}`, user);
 
+export const adminBackup = (user, { error, last }) => layout('バックアップ', html`<p class="crumb"><a href="/admin">← 管理者画面</a></p>${head('Admin', 'バックアップ')}${alert(error)}
+<p>利用者、サイト、診断結果、設定のすべてを、暗号化した1つのファイルで保存します。${last ? `最後に取ったのは ${when(last)} です。` : 'まだ一度も取っていません。'}</p>
+<div class="panel"><form method="post" action="/admin/backup" class="stack"><label>ファイルを開くためのパスワード<small>半角の英数字と「-」「_」で16文字以上</small><input type="password" name="password" required minlength="16" maxlength="100" autocomplete="new-password"></label>
+<label>もう一度入力<input type="password" name="again" required minlength="16" maxlength="100" autocomplete="new-password"></label>
+<p class="muted">パスワードはどこにも保存しません。忘れるとファイルを開けなくなるので、ファイルとは別の場所に控えてください。</p><button class="button">バックアップをダウンロードする</button></form></div>
+<h2>ファイルの扱い</h2><p>全員の診断結果(サイトの弱点)とDiscordのWebhook URLが入っています。ほかの人に渡したり、GitHubに置いたりしないでください。古いファイルは、退会した利用者の情報も含むので、いらなくなったら消してください。</p>
+<h2>復元のしかた</h2><ol class="steps"><li>ファイルの名前を <code>restore.sgbackup</code> に変え、サーバーのデータベース(<code>siteguard.db</code>)と同じフォルダーに置きます。</li><li><code>.env</code> に <code>RESTORE_PASSWORD=</code> の行を足し、<code>=</code> のあとにパスワードを書きます。</li><li>サーバーを再起動します。ログに「バックアップから復元しました」と出れば完了です。</li><li><code>.env</code> の <code>RESTORE_PASSWORD</code> の行を消します。</li></ol>
+<p class="muted">今のデータがバックアップの時点に戻り、全員がログインし直しになります。戻す前のデータは、別の名前で同じフォルダーに残ります。</p>`, user);
 export const adminUser = (user, u, { error, scans, hosts }) => {
   const p = planOf(u), free = p === PLANS.free;
   return layout('利用者', html`<p class="crumb"><a href="/admin">← 管理者画面</a></p><h1 class="host">${u.memo || '利用者'}</h1>${alert(error)}

@@ -6,6 +6,7 @@ services:
     environment:
       PUBLIC_URL: https://${DOMAIN:?.envにDOMAINを設定してください}
       ADMIN_IDS: ${ADMIN_IDS:-}
+      RESTORE_PASSWORD: ${RESTORE_PASSWORD:-}
       INVITE_CODE: ${INVITE_CODE:?.envにINVITE_CODEを設定してください}
       TRUST_PROXY: "1"
       VOCALINK_CLIENT_ID: ${VOCALINK_CLIENT_ID:-}

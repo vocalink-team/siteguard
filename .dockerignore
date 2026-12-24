@@ -3,3 +3,5 @@ data
 .git
 .env
 test
+*.sgbackup*
+*.db.before-*

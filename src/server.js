@@ -4,6 +4,7 @@ import { openDb, cleanup, forgetEmails } from './db.js';
 import { createApp } from './app.js';
 import { createOidc, DEFAULT_ISSUER } from './oidc.js';
 import { parseList, adminStatus } from './plans.js';
+import { restoreIfRequested } from './backup.js';
 import { createDiscord } from './discord.js';
 import { createNet, proxyFromEnv } from './net.js';
 
@@ -18,6 +19,10 @@ if (process.env.NODE_ENV === 'production' && !inviteCode && process.env.OPEN_REG
 }
 const dbPath = process.env.DB_PATH ?? 'data/siteguard.db';
 fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+try {
+  const done = await restoreIfRequested(dbPath, process.env.RESTORE_PASSWORD?.trim());
+  if (done) console.log(`復元: ${done}`);
+} catch (e) { console.error(`復元: 復元していません。今のデータのまま起動します。理由: ${e.message}`); }
 const db = openDb(dbPath);
 cleanup(db); setInterval(() => cleanup(db), 3600e3).unref();
 const clientId = process.env.VOCALINK_CLIENT_ID?.trim(), clientSecret = process.env.VOCALINK_CLIENT_SECRET?.trim();

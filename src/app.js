@@ -5,6 +5,7 @@ import { createNet, normalizeHost } from './net.js';
 import { verifyOwnership } from './verify.js';
 import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
+import { createBackup, validPassword } from './backup.js';
 import { parseWebhook, describeChange } from './discord.js';
 import { EFFECTIVE } from './legal.js';
 import { PLANS, SCHEDULES, planOf } from './plans.js';
@@ -209,12 +210,25 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   app.use('/admin', (req, res, next) => (req.user?.admin ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user))));
   const isAdmin = (u) => Boolean(u.vocalink_id && (u.admin || admins.has(u.vocalink_id)));
   const USERS = 'SELECT u.id, u.email, u.vocalink_id, u.admin, u.plan, u.suspended, u.memo, u.created_at, (SELECT COUNT(*) FROM sites s WHERE s.user_id = u.id) AS sites FROM users u';
+  const backupLimit = new Limiter(5, 15 * 60e3);
+  app.post('/admin/backup', async (req, res) => {
+    const pw = field(req, 'password'), fail = (c, error) => res.status(c).send(v.adminBackup(req.user, { error, last: lastBackup() }));
+    if (!validPassword(pw)) return fail(400, 'パスワードは、半角の英数字と「-」「_」だけで16文字以上にしてください。');
+    if (pw !== field(req, 'again')) return fail(400, '2つのパスワードが一致しません。');
+    if (!backupLimit.take(req.user.id)) return fail(429, '回数が多すぎます。15分ほど待ってからお試しください。');
+    let file;
+    try { file = await createBackup(db, pw); } catch (e) { console.error('backup:', e); return fail(500, 'バックアップを作れませんでした。サーバーの空き容量を確認してください。'); }
+    db.prepare("INSERT OR REPLACE INTO meta VALUES ('backup_at', ?)").run(String(Date.now()));
+    res.attachment(`siteguard-${new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10)}.sgbackup`).type('application/octet-stream').send(file);
+  });
+  const lastBackup = () => Number(db.prepare("SELECT value FROM meta WHERE key = 'backup_at'").get()?.value ?? 0);
+  app.get('/admin/backup', (req, res) => res.send(v.adminBackup(req.user, { last: lastBackup() })));
   app.get('/admin', (req, res) => {
     const n = (sql, ...a) => db.prepare(`SELECT COUNT(*) n FROM ${sql}`).get(...a).n, day = Date.now() - 864e5;
     const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().slice(0, 100);
     const list = db.prepare(`${USERS} WHERE ? = '' OR instr(lower(COALESCE(u.vocalink_id, u.email)), lower(?)) OR instr(lower(u.memo), lower(?)) ORDER BY u.id DESC LIMIT 201`).all(q, q, q);
     res.send(v.admin(req.user, {
-      q, list: list.slice(0, 200), more: list.length > 200,
+      backup: lastBackup(), q, list: list.slice(0, 200), more: list.length > 200,
       stats: {
         users: n('users'), paid: n("users WHERE plan = 'paid'"), sites: n('sites'), verified: n('sites WHERE verified_at IS NOT NULL'),
         scans: n('scans WHERE created_at > ?', day), failed: n("scans WHERE status = 'failed' AND created_at > ?", day), active: n("scans WHERE status IN ('queued','running')"),

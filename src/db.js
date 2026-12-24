@@ -30,6 +30,7 @@ export function openDb(path) {
   ]) if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   db.exec('PRAGMA secure_delete = ON'); // 消したデータをファイルの空き領域に残さない
   db.exec(`
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS users_vocalink ON users (vocalink_id);
     CREATE TABLE IF NOT EXISTS logins (id TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce TEXT NOT NULL, may_register INTEGER NOT NULL, expires_at INTEGER NOT NULL);
   `);
