@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { FILE_PATH, TXT_PREFIX } from './verify.js';
+import { EFFECTIVE, LEGAL } from './legal.js';
 import { PLANS, SCHEDULES, planOf } from './plans.js';
 import { ACCOUNT_URL } from './oidc.js';
 
@@ -28,7 +29,7 @@ function layout(title, body, user) {
     : html`<nav aria-label="メニュー"><a class="cta" href="/register">新規登録</a><a class="outline" href="/login">ログイン</a></nav>`}</div></header><main>${body}</main>
 <footer class="foot"><div class="wrap"><div class="foot-grid"><div><a class="brand" href="/" aria-label="SiteGuard トップへ">${LOGO}</a><p>運営：VOCALINK-TEAM</p></div>
 <div><h2>VOCALINK-TEAM</h2><ul><li><a href="${SITE}/">公式サイト</a></li><li><a href="${ACCOUNT_URL}">VOCALINK ACCOUNT</a></li></ul></div>
-<div><h2>お問い合わせ</h2><ul><li><a href="${SITE}/request.html">お問い合わせ</a></li><li><a href="${SITE}/privacy.html">公式サイトのプライバシーポリシー</a></li></ul></div></div>
+<div><h2>お問い合わせ</h2><ul><li><a href="${SITE}/request.html">お問い合わせ</a></li><li><a href="${SITE}/privacy.html">公式サイトのプライバシーポリシー</a></li>${EFFECTIVE && html`<li><a href="/terms">SiteGuardの利用規約</a></li><li><a href="/privacy">SiteGuardのプライバシーポリシー</a></li>`}</ul></div></div>
 <div class="foot-bottom">© VOCALINK-TEAM</div></div></footer></body></html>`.toString();
 }
 /** 公式サイトの下層ページと同じ見出し(英字のラベル+大きな題名+青い点) */
@@ -55,7 +56,7 @@ ${reg && AGREE}
 <p>${reg ? html`登録済みの方は<a href="/login">ログイン</a>` : html`はじめての方は<a href="/register">新規登録</a>`}</p></div>`);
 };
 
-const AGREE = html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>`;
+const AGREE = html`<label class="check"><input type="checkbox" name="agree" value="yes" required><span>自分が管理しているか、管理者の許可を得たサイトだけを登録します</span></label>${EFFECTIVE && html`<p class="muted">登録すると、<a href="/terms">利用規約</a>と<a href="/privacy">プライバシーポリシー</a>に同意したことになります。</p>`}`;
 export const vocalinkForm = ({ kind, invite, error }) => {
   const reg = kind === 'register', t = reg ? '新規登録' : 'ログイン';
   return layout(t, html`${head('VOCALINK ACCOUNT', t)}<div class="panel">${alert(error)}
@@ -63,6 +64,12 @@ ${reg ? html`<p>SiteGuardは、VOCALINK ACCOUNTで利用します。お持ちで
 ${invite && html`<label>招待コード<input name="invite" required maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}${AGREE}
 <button class="button">VOCALINK ACCOUNTで登録する</button></form><p>登録済みの方は<a href="/login">ログイン</a></p>`
     : html`<p><a class="button" href="/auth/start">VOCALINK ACCOUNTでログイン</a></p><p>パスワードを忘れた方は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で再設定できます。</p><p>はじめての方は<a href="/register">新規登録</a></p>`}</div>`);
+};
+const marked = (t) => t.split(/(【要確認[^】]*】)/).map((x) => (x.startsWith('【要確認') ? html`<mark>${x}</mark>` : x));
+export const legal = (user, kind) => {
+  const d = LEGAL[kind];
+  return layout(d.title, html`${head('SiteGuard', d.title)}${EFFECTIVE ? html`<p>効力発生日: ${EFFECTIVE}</p>` : alert('これは下書きです。管理者だけに表示しています。まだ効力はありません。')}
+<p>土台になる規約: <a href="${d.base[1]}">${d.base[0]}</a></p><div class="legal">${d.sections.map(([t, body]) => html`<h2>${t}</h2>${body.map((b) => (Array.isArray(b) ? html`<ul>${b.map((x) => html`<li>${marked(x)}</li>`)}</ul>` : html`<p>${marked(b)}</p>`))}`)}</div>`, user);
 };
 export const goVocalink = (url) => layout('移動しています', html`${head('VOCALINK ACCOUNT', '移動しています')}<div class="panel"><p>VOCALINK ACCOUNTに移動します。</p><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
 const userName = (u) => u.vocalink_id ?? u.email;
@@ -88,7 +95,7 @@ const stat = (label, value, note) => html`<div class="card"><p class="muted">${l
 const planPill = (u) => pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name]);
 export const admin = (user, { q, list, more, stats: s, failures }) => layout('管理者画面', html`${head('Admin', '管理者画面')}
 <div class="stats">${stat('利用者', `${s.users}人`, `有料 ${s.paid}人、無料 ${s.users - s.paid}人`)}${stat('登録サイト', `${s.sites}件`, `所有確認済み ${s.verified}件`)}${stat('24時間の診断', `${s.scans}回`, `失敗 ${s.failed}回、実行中 ${s.active}件`)}${stat('サーバーのメモリ', mb(s.memory), `データ ${mb(s.disk)}、${when(s.since)} に起動`)}</div>
-<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
+${!EFFECTIVE && html`<p class="note">規約の下書き: <a href="/terms">利用規約</a>、<a href="/privacy">プライバシーポリシー</a>(管理者だけに表示)</p>`}<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
 ${list.length ? html`<ul class="rows users">${list.map((u) => html`<li><div class="grow"><a class="host" href="/admin/users/${u.id}">${u.memo || userName(u)}</a><span class="muted host">${u.memo && html`${userName(u)}<br>`}${u.id === user.id && 'あなた、'}サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${u.suspended === 1 && pill(['warn', '停止中'])}${planPill(u)}</li>`)}</ul>` : html`<p class="empty">一致する利用者はいません。</p>`}
 ${more && html`<p class="muted">新しい順に200人まで表示しています。ほかの利用者は検索してください。</p>`}
 <h2>最近の診断の失敗</h2>${failures.length ? html`<ul class="rows">${failures.map((f) => html`<li><div class="grow"><a class="host" href="/admin/users/${f.user_id}">${f.host}</a><span class="muted">${when(f.created_at)} ${f.error}</span></div></li>`)}</ul>` : html`<p class="empty">失敗した診断はありません。</p>`}`, user);

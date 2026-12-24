@@ -78,6 +78,7 @@ SiteGuardはVOCALINK ACCOUNTからメールアドレスを受け取らず、利�
 - `src/oidc.js` VOCALINK ACCOUNTでのログイン
 - `src/discord.js` Discordへの通知
 - `src/plans.js` プランごとの上限と定期診断の間隔
+- `src/legal.js` 利用規約とプライバシーポリシー。`EFFECTIVE`に日付を入れると公開される。保存する情報や期間を変えたら必ず直す
 - `src/verify.js` ドメインの所有確認
 - `src/scanner/` 診断項目(`checks.js`)と実行手順(`index.js`)
 - `src/app.js` / `src/views.js` 画面とAPI

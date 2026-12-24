@@ -13,6 +13,7 @@ import { once } from 'node:events';
 import { openDb, forgetEmails } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createOidc, verifyIdToken } from '../src/oidc.js';
+import { EFFECTIVE } from '../src/legal.js';
 import { parseList, adminStatus } from '../src/plans.js';
 import { hashPassword, createSession } from '../src/auth.js';
 
@@ -184,4 +185,13 @@ test('管理者は利用者を検索、停止、削除できる', async (t) => {
   // 自分を締め出せない
   for (const p of ['suspend', 'delete']) assert.equal((await boss(`/admin/users/2/${p}`, { suspended: 1, confirm: '削除' })).status, 403);
   assert.equal((await boss('/admin')).status, 200);
+});
+test('規約の下書きは管理者だけに見える', async (t) => {
+  const s = await setup(t, { admins: parseList('boss') }), c = s.client(), boss = s.client();
+  await c.register(); s.idp.user = { sub: 'boss' }; await boss.register();
+  for (const p of ['/terms', '/privacy']) {
+    const r = await boss(p); assert.equal(r.status, 200);
+    if (EFFECTIVE) { assert.equal((await s.client()(p)).status, 200); assert.doesNotMatch(r.text, /要確認|下書き/, '未確認の箇所を残したまま公開しない'); }
+    else { assert.match(r.text, /下書き/); assert.equal((await c(p)).status, 404); assert.equal((await s.client()(p)).status, 404); }
+  }
 });

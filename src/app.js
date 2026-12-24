@@ -6,6 +6,7 @@ import { verifyOwnership } from './verify.js';
 import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
 import { parseWebhook, describeChange } from './discord.js';
+import { EFFECTIVE } from './legal.js';
 import { PLANS, SCHEDULES, planOf } from './plans.js';
 import { loginName } from './db.js';
 import * as v from './views.js';
@@ -200,6 +201,9 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     res.clearCookie(COOKIE, { path: '/', secure, httpOnly: true, sameSite: 'lax' });
     res.send(v.deleted(Boolean(oidc)));
   });
+
+  // ---- 利用規約とプライバシーポリシー(下書きの間は管理者だけ) ----
+  for (const kind of ['terms', 'privacy']) app.get(`/${kind}`, (req, res, next) => (EFFECTIVE || req.user?.admin ? res.send(v.legal(req.user, kind)) : next()));
 
   // ---- 管理画面(管理者以外には、存在しないものとして扱う) ----
   app.use('/admin', (req, res, next) => (req.user?.admin ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user))));
