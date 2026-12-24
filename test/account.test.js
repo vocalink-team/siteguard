@@ -10,10 +10,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
-import { openDb } from '../src/db.js';
+import { openDb, forgetEmails } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createOidc, verifyIdToken } from '../src/oidc.js';
-import { parseAdmins, adminStatus } from '../src/plans.js';
+import { parseList, adminStatus } from '../src/plans.js';
 import { hashPassword, createSession } from '../src/auth.js';
 
 const listen = async (s) => { s.listen(0, '127.0.0.1'); await once(s, 'listening'); return s.address().port; };
@@ -68,14 +68,17 @@ test('VOCALINK ACCOUNTで登録、ログイン、退会ができる', async (t) 
   assert.equal((await c.register()).loc, '/sites'); assert.equal((await c('/sites')).status, 200);
   assert.ok(s.idp.connects.length && s.idp.connects.every((x) => x.startsWith('localhost:')));
   await c('/logout', { x: 1 }); assert.equal((await c('/sites')).loc, '/login');
-  // 2回目以降は招待コード不要。鍵の更新とメールアドレスの変更にも追従する
-  s.idp.key = newKey('k2'); s.idp.user.email = 'new@vocalink.dev';
+  // 2回目以降は招待コード不要。鍵の更新にも追従する
+  s.idp.key = newKey('k2');
   assert.equal((await c.login()).loc, '/sites');
-  assert.match((await c('/account')).text, /new@vocalink\.dev/);
+  // 連携先が送ってきたとしても、メールアドレスは表示も保存もしない
+  assert.doesNotMatch((await c('/account')).text, /@vocalink/i); assert.match((await c('/account')).text, /<dd class="host">u1</);
+  assert.doesNotMatch(JSON.stringify(s.db.prepare('SELECT * FROM users').all()), /@/);
+  assert.equal(new URL((await s.client()('/auth/start')).loc).searchParams.get('scope'), 'openid');
   await c('/sites', { host: 'shop.siteguard.dev' });
-  assert.equal((await c('/account/delete', { email: 'wrong@vocalink.dev' })).status, 400);
+  assert.equal((await c('/account/delete', { confirm: 'x' })).status, 400);
   assert.equal(s.db.prepare('SELECT COUNT(*) n FROM sites').get().n, 1);
-  assert.match((await c('/account/delete', { email: 'new@vocalink.dev' })).text, /退会しました/);
+  assert.match((await c('/account/delete', { confirm: '退会' })).text, /退会しました/);
   for (const x of ['users', 'sites', 'sessions', 'scan_usage']) assert.equal(s.db.prepare(`SELECT COUNT(*) n FROM ${x}`).get().n, 0, x);
   assert.equal((await c('/sites')).loc, '/login');
   // パスワードでのログインは使えない
@@ -90,35 +93,35 @@ test('不正なログインの戻りを拒否する', async (t) => {
   const d = await a('/auth/start'), st = new URL(d.loc).searchParams.get('state');
   assert.match((await a(`/auth/callback?error=access_denied&state=${st}`)).text, /キャンセル/);
   for (const extra of [{ nonce: 'x' }, { aud: 'other' }, { iss: 'https://evil.dev' }, { exp: 1 }]) { s.idp.extra = extra; assert.equal((await a.login()).status, 502, JSON.stringify(extra)); }
-  s.idp.extra = { email_verified: false }; assert.equal((await a.login()).status, 403);
   const k = newKey('k'), other = newKey('k'), ok = { issuer: 'i', clientId: 'c', nonce: 'n' }, claims = { iss: 'i', aud: 'c', nonce: 'n', sub: 's', exp: Date.now() / 1000 + 60, iat: Date.now() / 1000 };
   assert.equal(verifyIdToken(sign(k, claims), [k.jwk], ok).sub, 's');
   assert.throws(() => verifyIdToken(sign(other, claims), [k.jwk], ok), /署名が不正/);
   for (const alg of ['none', 'HS256']) assert.throws(() => verifyIdToken(sign(k, claims, alg), [k.jwk], ok), /対応していない/);
 });
-test('以前の版のデータベースと登録を引き継ぐ', async (t) => {
+test('以前の版で保存したメールアドレスを、ファイルからも消す', async (t) => {
   const f = path.join(dir, 'old.db'), old = new DatabaseSync(f);
-  old.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL, created_at INTEGER NOT NULL)');
-  old.prepare('INSERT INTO users VALUES (1,?,?,1)').run('a@vocalink.dev', await hashPassword('correct horse battery')); old.close();
-  openDb(f).close(); const db = openDb(f);
-  db.prepare("INSERT INTO sites (user_id, host, token, created_at) VALUES (1,'shop.siteguard.dev','t',1)").run();
-  const stale = createSession(db, 1), s = await setup(t, { db }), c = s.client();
-  assert.equal((await c.login()).loc, '/sites', '登録済みなら招待コードは不要');
-  assert.match((await c('/sites')).text, /shop\.siteguard\.dev/);
-  assert.equal((await fetch(`${s.base}/sites`, { redirect: 'manual', headers: { cookie: `sg=${stale}` } })).status, 303, '古いログインは切れる');
-  // 同じメールアドレスでも、別のVOCALINK ACCOUNTには引き継がない
-  s.idp.user.sub = 'u2'; assert.equal((await s.client().login()).status, 409);
+  old.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL, created_at INTEGER NOT NULL, vocalink_id TEXT)');
+  for (const [i, m] of ['boss', 'taro'].entries()) old.prepare('INSERT INTO users VALUES (?,?,?,1,?)').run(i + 1, `${m}@vocalink.dev`, '', `u${i + 1}`);
+  old.close();
+  const db = openDb(f); db.prepare("INSERT INTO sites (user_id, host, token, created_at) VALUES (1,'shop.siteguard.dev','t',1)").run();
+  assert.equal(forgetEmails(db, parseList('Boss@vocalink.dev')), 2);
+  assert.equal(forgetEmails(db, new Set()), 0, '2回目は何もしない');
+  for (const x of ['', '-wal']) if (fs.existsSync(f + x)) assert.ok(!fs.readFileSync(f + x).includes('@vocalink.dev'), `old.db${x}`);
+  // サイトと管理者の権限は引き継ぐ
+  const s = await setup(t, { db }), c = s.client(), d = s.client();
+  assert.equal((await c.login()).loc, '/sites'); assert.match((await c('/sites')).text, /shop\.siteguard\.dev/); assert.equal((await c('/admin')).status, 200);
+  s.idp.user = { sub: 'u2' }; await d.login(); assert.equal((await d('/admin')).status, 404);
 });
 test('連携を設定していない場合も、パスワード確認のうえ退会できる', async (t) => {
   const db = openDb(':memory:'), srv = http.createServer(), base = `http://127.0.0.1:${await listen(srv)}`; t.after(() => { srv.closeAllConnections(); srv.close(); });
   srv.on('request', createApp({ db, publicUrl: base }));
   db.prepare('INSERT INTO users (id,email,password,created_at) VALUES (1,?,?,1)').run('a@siteguard.dev', await hashPassword('correct horse battery'));
-  const cookie = `sg=${createSession(db, 1)}`, del = async (password) => (await fetch(`${base}/account/delete`, { method: 'POST', headers: { cookie, origin: base }, body: new URLSearchParams({ email: 'a@siteguard.dev', password }) })).status;
+  const cookie = `sg=${createSession(db, 1)}`, del = async (password) => (await fetch(`${base}/account/delete`, { method: 'POST', headers: { cookie, origin: base }, body: new URLSearchParams({ confirm: '退会', password }) })).status;
   assert.equal(await del('wrong'), 403); assert.equal(await del('correct horse battery'), 200);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM users').get().n, 0);
 });
 test('プランごとの上限と、管理者だけのプラン切り替え', async (t) => {
-  const s = await setup(t, { admins: parseAdmins('Boss@vocalink.dev') }), c = s.client(), boss = s.client();
+  const s = await setup(t, { admins: parseList('BOSS') }), c = s.client(), boss = s.client();
   await c.register(); s.idp.user = { sub: 'boss', email: 'boss@vocalink.dev', email_verified: true }; await boss.register();
   // 以前の版からの利用者も含め、最初は無料プラン
   const { loc } = await c('/sites', { host: 'a.siteguard.dev' });
@@ -132,7 +135,7 @@ test('プランごとの上限と、管理者だけのプラン切り替え', as
   // 管理者以外には管理画面が存在しない
   assert.equal((await c('/admin')).status, 404); assert.equal((await c('/admin/users/1/plan', { plan: 'paid' })).status, 404); assert.equal((await s.client()('/admin')).status, 404);
   assert.doesNotMatch((await c('/sites')).text, /\/admin/);
-  assert.match((await boss('/admin')).text, /a@vocalink\.dev/);
+  assert.match((await boss('/admin')).text, /<b class="host">u1</);
   assert.equal((await boss('/admin/users/1/plan', { plan: 'constructor' })).status, 400);
   assert.equal((await boss('/admin/users/1/plan', { plan: 'paid' })).status, 303);
   assert.match((await c('/account')).text, /有料プラン/);
@@ -142,17 +145,17 @@ test('プランごとの上限と、管理者だけのプラン切り替え', as
   await boss('/admin/users/1/plan', { plan: 'free' });
   assert.equal(await shown(), 5); assert.equal(s.db.prepare('SELECT COUNT(*) n FROM sites').get().n, 2); assert.equal(s.db.prepare('SELECT COUNT(*) n FROM scans').get().n, 7);
 });
-test('メールアドレスを確認できないログインでは、管理者になれない', async (t) => {
+test('本人を確認できないログインでは、管理者になれない', async (t) => {
   const db = openDb(':memory:'), srv = http.createServer(), base = `http://127.0.0.1:${await listen(srv)}`; t.after(() => { srv.closeAllConnections(); srv.close(); });
-  srv.on('request', createApp({ db, publicUrl: base, admins: parseAdmins('boss@vocalink.dev') }));
-  db.prepare("INSERT INTO users (id,email,password,created_at) VALUES (1,'boss@vocalink.dev','x',1)").run();
+  srv.on('request', createApp({ db, publicUrl: base, admins: parseList('boss@vocalink.dev') }));
+  db.prepare("INSERT INTO users (id,email,password,created_at,admin) VALUES (1,'boss@vocalink.dev','x',1,1)").run();
   assert.equal((await fetch(`${base}/admin`, { headers: { cookie: `sg=${createSession(db, 1)}` } })).status, 404);
 });
-test('管理者の設定の書き方の違いを吸収し、間違いをログで説明する', () => {
-  for (const x of ['A@vocalink.dev', '「a@vocalink.dev」', '<a@vocalink.dev>', 'ａ＠vocalink.dev', ' a@vocalink.dev、b@vocalink.dev']) assert.ok(parseAdmins(x).has('a@vocalink.dev'), x);
-  assert.equal(parseAdmins('').size, 0); assert.equal(parseAdmins(undefined).size, 0);
-  const db = openDb(':memory:'), a = parseAdmins('a@vocalink.dev');
-  assert.match(adminStatus(db, new Set(), {}), /設定されていない/); assert.match(adminStatus(db, a, null), /連携が設定/); assert.match(adminStatus(db, a, {}), /利用者がいません/);
-  db.prepare("INSERT INTO users (email,password,created_at,vocalink_id) VALUES ('a@vocalink.dev','',1,'v')").run();
-  assert.match(adminStatus(db, a, {}), /1人/); assert.doesNotMatch(adminStatus(db, a, {}), /@/);
+test('管理者の設定の書き方の違いを吸収し、状態をログで説明する', () => {
+  for (const x of ['ABC-1', '「abc-1」', '<abc-1>', 'ａｂｃ-1', ' abc-1、abc-2']) assert.ok(parseList(x).has('abc-1'), x);
+  assert.equal(parseList('').size, 0); assert.equal(parseList(undefined).size, 0);
+  const db = openDb(':memory:'), a = parseList('abc-1');
+  assert.match(adminStatus(db, a, null), /連携が設定/); assert.match(adminStatus(db, a, {}), /まだいません/);
+  db.prepare("INSERT INTO users (email,password,created_at,vocalink_id) VALUES ('vocalink:abc-1','',1,'abc-1')").run();
+  assert.match(adminStatus(db, a, {}), /1人/);
 });

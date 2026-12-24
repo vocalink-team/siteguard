@@ -65,20 +65,21 @@ ${invite && html`<label>招待コード<input name="invite" required maxlength="
     : html`<p><a class="button" href="/auth/start">VOCALINK ACCOUNTでログイン</a></p><p>パスワードを忘れた方は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で再設定できます。</p><p>はじめての方は<a href="/register">新規登録</a></p>`}</div>`);
 };
 export const goVocalink = (url) => layout('移動しています', html`${head('VOCALINK ACCOUNT', '移動しています')}<div class="panel"><p>VOCALINK ACCOUNTに移動します。</p><p>自動で移動しない場合は、<a href="${url}">こちらから進んでください</a>。</p></div>`);
+const userName = (u) => u.vocalink_id ?? u.email;
 export const account = (user, { vocalink, error, sites, scans }) => layout('アカウント', html`${head(vocalink ? 'VOCALINK ACCOUNT' : 'SiteGuard', 'アカウント')}${alert(error)}<div class="panel">
-<dl class="options-dl"><dt>メールアドレス</dt><dd class="host">${user.email}</dd></dl>
-${vocalink && html`<p>メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
+<dl class="options-dl"><dt>${vocalink ? '利用者番号' : 'メールアドレス'}</dt><dd class="host">${userName(user)}</dd></dl>
+${vocalink && html`<p>SiteGuardは、メールアドレスを受け取らず、この番号だけで利用者を見分けます。メールアドレスやパスワードの変更は、<a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>で行います。</p>`}
 </div>${planPanel(user, sites, scans)}<section class="panel"><h2>退会</h2><p>登録したサイトと診断結果がすべて消え、元に戻せません。${vocalink && 'VOCALINK ACCOUNT自体は残り、ほかのサービスで引き続き使えます。'}</p>
-<form method="post" action="/account/delete" class="stack"><label>確認のため、メールアドレスを入力してください<input type="email" name="email" required autocomplete="off" maxlength="254"></label>
+<form method="post" action="/account/delete" class="stack"><label>確認のため、「退会」と入力してください<input name="confirm" required autocomplete="off" maxlength="20"></label>
 ${!vocalink && html`<label>パスワード<input type="password" name="password" required autocomplete="current-password" maxlength="200"></label>`}
 <button class="button red">退会してデータを削除する</button></form></section>`, user);
 function planPanel(user, sites, scans) {
   const p = planOf(user);
   return html`<section class="panel"><h2>${p.name}</h2><dl class="options-dl plan"><dt>登録サイト</dt><dd>${sites} / ${p.sites}件</dd><dt>24時間以内の診断</dt><dd>${scans} / ${p.scansPerDay}回</dd><dt>診断の履歴</dt><dd>${p.historyText}</dd></dl>${p === PLANS.free && html`<p>有料プランは準備中です。</p>`}</section>`;
 }
-export const admin = (user, list) => layout('利用者の管理', html`${head('Admin', '利用者の管理')}<p>プランを切り替えると、すぐに上限が変わります。無料に戻しても、登録済みのサイトと診断結果は消えません。</p>
-<ul class="rows users">${list.map((u) => html`<li><div class="grow"><b class="host">${u.email}</b><span class="muted">サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name])}
-<form method="post" action="/admin/users/${u.id}/plan"><input type="hidden" name="plan" value="${planOf(u) === PLANS.free ? 'paid' : 'free'}"><button class="button ghost small" aria-label="${u.email} を${planOf(u) === PLANS.free ? '有料' : '無料'}プランにする">${planOf(u) === PLANS.free ? '有料にする' : '無料に戻す'}</button></form></li>`)}</ul>`, user);
+export const admin = (user, list) => layout('利用者の管理', html`${head('Admin', '利用者の管理')}<p>プランを切り替えると、すぐに上限が変わります。無料に戻しても、登録済みのサイトと診断結果は消えません。利用者番号は、本人のアカウント画面に表示されます。</p>
+<ul class="rows users">${list.map((u) => html`<li><div class="grow"><b class="host">${userName(u)}</b>${u.id === user.id && html`<span class="muted">あなた</span>`}<span class="muted">サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name])}
+<form method="post" action="/admin/users/${u.id}/plan"><input type="hidden" name="plan" value="${planOf(u) === PLANS.free ? 'paid' : 'free'}"><button class="button ghost small" aria-label="${userName(u)} を${planOf(u) === PLANS.free ? '有料' : '無料'}プランにする">${planOf(u) === PLANS.free ? '有料にする' : '無料に戻す'}</button></form></li>`)}</ul>`, user);
 export const deleted = (vocalink) => layout('退会しました', html`${head('SiteGuard', '退会しました')}<p>登録したサイトと診断結果を削除しました。</p>${vocalink && html`<p><a href="${ACCOUNT_URL}">VOCALINK ACCOUNTの画面</a>の「連携中のサービス」で、SiteGuardとの連携も解除できます。</p>`}<p><a href="/">トップへ戻る</a></p>`);
 
 const gradeMark = (s) => (s?.status === 'done' ? html`<span class="grade g${s.grade}">${s.grade}</span>` : html`<span class="grade none">–</span>`);

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { openDb, cleanup } from './db.js';
+import { openDb, cleanup, forgetEmails } from './db.js';
 import { createApp } from './app.js';
 import { createOidc, DEFAULT_ISSUER } from './oidc.js';
-import { parseAdmins, adminStatus } from './plans.js';
+import { parseList, adminStatus } from './plans.js';
 import { createNet, proxyFromEnv } from './net.js';
 
 const port = Number(process.env.PORT ?? 3000), host = process.env.HOST ?? '127.0.0.1';
@@ -25,7 +25,14 @@ if (Boolean(clientId) !== Boolean(clientSecret)) {
 }
 const proxy = proxyFromEnv();
 const oidc = clientId ? createOidc({ clientId, clientSecret, issuer: process.env.VOCALINK_ISSUER ?? DEFAULT_ISSUER, redirectUri: `${new URL(publicUrl).origin}/auth/callback`, proxy }) : null;
-const admins = parseAdmins(process.env.ADMIN_EMAILS);
+const admins = parseList(process.env.ADMIN_IDS);
+if (oidc) {
+  const n = forgetEmails(db, parseList(process.env.ADMIN_EMAILS));
+  if (n) console.log(`保存していたメールアドレスを${n}件消しました`);
+  if (process.env.ADMIN_EMAILS) console.log('ADMIN_EMAILSは不要になりました。.envから削除してください');
+  const old = db.prepare('SELECT COUNT(*) n FROM users WHERE vocalink_id IS NULL').get().n;
+  if (old) console.log(`VOCALINK ACCOUNTと連携していない以前の登録が${old}件あり、メールアドレスが残っています`);
+}
 createApp({ db, publicUrl, oidc, admins, net: createNet({ proxy }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) }).listen(port, host, (e) => {
   if (e) throw e;
   console.log(`SiteGuard: ${publicUrl} (ログイン: ${oidc ? 'VOCALINK ACCOUNT' : 'パスワード'})`);

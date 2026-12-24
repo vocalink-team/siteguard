@@ -22,7 +22,7 @@ export function createSession(db, userId) {
   db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(sha256(t), userId, Date.now() + TTL);
   return t;
 }
-export const sessionUser = (db, t) => t && db.prepare('SELECT u.id, u.email, u.plan, u.vocalink_id FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?').get(sha256(t), Date.now());
+export const sessionUser = (db, t) => t && db.prepare('SELECT u.id, u.email, u.plan, u.vocalink_id, u.admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?').get(sha256(t), Date.now());
 export const endSession = (db, t) => t && db.prepare('DELETE FROM sessions WHERE id = ?').run(sha256(t));
 
 export class Limiter {

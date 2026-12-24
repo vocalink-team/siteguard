@@ -59,7 +59,7 @@ export function createOidc({ clientId, clientSecret, issuer = DEFAULT_ISSUER, re
 
   return {
     authorizeUrl({ state, nonce, verifier }) {
-      return `${issuer}/oauth/authorize?${new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirectUri, scope: 'openid email profile', state, nonce, code_challenge: sha(verifier), code_challenge_method: 'S256' })}`;
+      return `${issuer}/oauth/authorize?${new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirectUri, scope: 'openid', state, nonce, code_challenge: sha(verifier), code_challenge_method: 'S256' })}`;
     },
     async exchange({ code, verifier, nonce }) {
       const t = await json(`${issuer}/oauth/token`, {

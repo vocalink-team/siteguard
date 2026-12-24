@@ -23,12 +23,28 @@ export function openDb(path) {
   // 以前の版で作られたデータベースにも列を足す
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'vocalink_id')) db.exec('ALTER TABLE users ADD COLUMN vocalink_id TEXT');
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'plan')) db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'");
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'admin')) db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS users_vocalink ON users (vocalink_id);
     CREATE TABLE IF NOT EXISTS logins (id TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce TEXT NOT NULL, may_register INTEGER NOT NULL, expires_at INTEGER NOT NULL);
   `);
   db.prepare("UPDATE scans SET status='failed', error='サーバーの再起動により中断しました', finished_at=? WHERE status IN ('queued','running')").run(Date.now());
   return db;
+}
+
+/** VOCALINK ACCOUNTの利用者は番号だけで見分ける。email列は必須なので、番号から作った目印を入れる */
+export const loginName = (vocalinkId) => `vocalink:${vocalinkId}`;
+/** 以前の版で保存したメールアドレスを消す。その前に、メールアドレスで指定されていた管理者を引き継ぐ */
+export function forgetEmails(db, adminEmails) {
+  const rows = db.prepare("SELECT id, email, vocalink_id FROM users WHERE vocalink_id IS NOT NULL AND email <> 'vocalink:' || vocalink_id").all();
+  if (!rows.length) return 0;
+  db.exec('PRAGMA secure_delete = ON; BEGIN');
+  try {
+    for (const u of rows) db.prepare('UPDATE users SET email = ?, admin = MAX(admin, ?) WHERE id = ?').run(loginName(u.vocalink_id), adminEmails.has(u.email) ? 1 : 0, u.id);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)'); // ファイルの空き領域や記録にも残さない
+  return rows.length;
 }
 
 export function cleanup(db, now = Date.now()) {

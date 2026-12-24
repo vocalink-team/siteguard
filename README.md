@@ -22,7 +22,7 @@ npm start
 | `NODE_ENV` | 本番では `production` | なし |
 | `PORT` / `HOST` | 待ち受け先 | `3000` / `127.0.0.1` |
 | `TRUST_PROXY` | 手前にあるプロキシの台数 | `0` |
-| `ADMIN_EMAILS` | 管理画面(`/admin`)で利用者のプランを切り替えられる人のメールアドレス。カンマ区切り。VOCALINK ACCOUNTでのログインが必要 | なし |
+| `ADMIN_IDS` | 管理画面(`/admin`)で利用者のプランを切り替えられる人の利用者番号。アカウント画面に表示される。カンマ区切り | なし |
 | `INVITE_CODE` | 新規登録に必要な招待コード。本番では必須 | なし |
 | `VOCALINK_CLIENT_ID` / `VOCALINK_CLIENT_SECRET` | VOCALINK ACCOUNTでのログイン。未設定なら独自のパスワードログインになる | なし |
 | `OPEN_REGISTRATION` | `yes` で誰でも登録可能にする | なし |
@@ -70,7 +70,7 @@ HTTPSを使えない環境では起動しません。データベースと実行
    - Redirect URI: `PUBLIC_URLの値/auth/callback`
 2. 表示されたClient IDとClient Secretを、サーバーの環境変数か `.env` に設定して再起動する。リポジトリやチャットには書かない。
 
-以前にパスワードで登録した利用者は、同じメールアドレスのVOCALINK ACCOUNTでログインすると、データを引き継ぎます。パスワードの再設定はVOCALINK ACCOUNTの画面で行います。退会で消えるのはSiteGuardのデータだけです。
+SiteGuardはVOCALINK ACCOUNTからメールアドレスを受け取らず、利用者番号だけを保存します。以前の版で保存したメールアドレスは、起動時に消します。パスワードだけで登録していた利用者は、登録し直す必要があります。
 
 ## 構成
 

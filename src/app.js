@@ -6,6 +6,7 @@ import { verifyOwnership } from './verify.js';
 import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
 import { PLANS, planOf } from './plans.js';
+import { loginName } from './db.js';
 import * as v from './views.js';
 
 const file = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -68,8 +69,8 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     if (!['GET', 'HEAD'].includes(req.method) && !own) return res.status(403).send(v.message('操作を受け付けられませんでした', 'ページを開き直してから、もう一度お試しください。'));
     const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`).exec(req.get('cookie') ?? '');
     req.token = m?.[1]; req.user = sessionUser(db, req.token);
-    // メールアドレスの持ち主だと確認できるVOCALINK ACCOUNTでのログインに限る
-    if (req.user) req.user.admin = Boolean(oidc && req.user.vocalink_id && admins.has(req.user.email));
+    // 本人だと確認できるVOCALINK ACCOUNTでのログインに限る
+    if (req.user) req.user.admin = Boolean(oidc && req.user.vocalink_id && (req.user.admin || admins.has(req.user.vocalink_id)));
     res.set('Cache-Control', 'no-store');
     next();
   });
@@ -120,21 +121,10 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
         console.error('vocalink login:', e.message);
         return fail(502, 'VOCALINK ACCOUNTとの通信に失敗しました。時間をおいてもう一度お試しください。');
       }
-      const email = typeof c.email === 'string' ? c.email.trim().toLowerCase() : '';
-      if (!email || c.email_verified !== true) return fail(403, 'VOCALINK ACCOUNTのメールアドレスが確認されていません。確認を済ませてからお試しください。');
-      let u = db.prepare('SELECT * FROM users WHERE vocalink_id = ?').get(c.sub);
-      if (u) db.prepare('UPDATE OR IGNORE users SET email = ? WHERE id = ?').run(email, u.id);
-      else {
-        u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-        if (u?.vocalink_id) return fail(409, 'このメールアドレスは、別のVOCALINK ACCOUNTで登録されています。管理者に連絡してください。');
-        if (u) {
-          // 以前のパスワード登録を引き継ぐ。メールを確認していない時期の登録なので、古いログインはすべて切る
-          db.prepare("UPDATE users SET vocalink_id = ?, password = '' WHERE id = ?").run(c.sub, u.id);
-          db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
-        } else {
-          if (!l.may_register) return fail(403, inviteCode ? 'はじめて使う方は、招待コードを入力して登録してください。' : 'はじめて使う方は、内容を確認して登録してください。', 'register');
-          u = { id: Number(db.prepare("INSERT INTO users (email, password, created_at, vocalink_id) VALUES (?,'',?,?)").run(email, Date.now(), c.sub).lastInsertRowid) };
-        }
+      let u = db.prepare('SELECT id FROM users WHERE vocalink_id = ?').get(c.sub);
+      if (!u) {
+        if (!l.may_register) return fail(403, inviteCode ? 'はじめて使う方は、招待コードを入力して登録してください。' : 'はじめて使う方は、内容を確認して登録してください。', 'register');
+        u = { id: Number(db.prepare("INSERT INTO users (email, password, created_at, vocalink_id) VALUES (?,'',?,?)").run(loginName(c.sub), Date.now(), c.sub).lastInsertRowid) };
       }
       endSession(db, req.token);
       setCookie(res, createSession(db, u.id)); res.redirect(303, '/sites');
@@ -177,7 +167,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   app.post('/account/delete', async (req, res) => {
     if (!req.user) return res.redirect(303, '/login');
     if (!deleteLimit.take(req.user.id)) return res.status(429).send(accountPage(req, '試行回数が多すぎます。15分ほど待ってからお試しください。'));
-    if (field(req, 'email').trim().toLowerCase() !== req.user.email) return res.status(400).send(accountPage(req, 'メールアドレスが一致しません。退会していません。'));
+    if (field(req, 'confirm').trim() !== '退会') return res.status(400).send(accountPage(req, '「退会」と入力されていません。退会していません。'));
     if (!oidc) {
       const { password } = db.prepare('SELECT password FROM users WHERE id = ?').get(req.user.id);
       if (!(await verifyPassword(field(req, 'password').slice(0, 200), password))) return res.status(403).send(accountPage(req, 'パスワードが違います。退会していません。'));
@@ -191,7 +181,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
 
   // ---- 管理画面(管理者以外には、存在しないものとして扱う) ----
   app.use('/admin', (req, res, next) => (req.user?.admin ? next() : res.status(404).send(v.message('ページが見つかりません', 'URLを確認してください。', req.user))));
-  app.get('/admin', (req, res) => res.send(v.admin(req.user, db.prepare('SELECT u.id, u.email, u.plan, u.created_at, (SELECT COUNT(*) FROM sites s WHERE s.user_id = u.id) AS sites FROM users u ORDER BY u.id DESC LIMIT 500').all())));
+  app.get('/admin', (req, res) => res.send(v.admin(req.user, db.prepare('SELECT u.id, u.email, u.vocalink_id, u.plan, u.created_at, (SELECT COUNT(*) FROM sites s WHERE s.user_id = u.id) AS sites FROM users u ORDER BY u.id DESC LIMIT 500').all())));
   app.post('/admin/users/:id/plan', (req, res) => {
     const plan = field(req, 'plan');
     if (!Object.hasOwn(PLANS, plan) || !/^\d{1,12}$/.test(req.params.id)) return res.status(400).send(v.message('変更できませんでした', '管理画面を開き直してください。', req.user));
