@@ -3,7 +3,7 @@ import path from 'node:path';
 import { openDb, cleanup } from './db.js';
 import { createApp } from './app.js';
 import { createOidc, DEFAULT_ISSUER } from './oidc.js';
-import { parseAdmins } from './plans.js';
+import { parseAdmins, adminStatus } from './plans.js';
 import { createNet, proxyFromEnv } from './net.js';
 
 const port = Number(process.env.PORT ?? 3000), host = process.env.HOST ?? '127.0.0.1';
@@ -25,7 +25,9 @@ if (Boolean(clientId) !== Boolean(clientSecret)) {
 }
 const proxy = proxyFromEnv();
 const oidc = clientId ? createOidc({ clientId, clientSecret, issuer: process.env.VOCALINK_ISSUER ?? DEFAULT_ISSUER, redirectUri: `${new URL(publicUrl).origin}/auth/callback`, proxy }) : null;
-createApp({ db, publicUrl, oidc, admins: parseAdmins(process.env.ADMIN_EMAILS), net: createNet({ proxy }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) }).listen(port, host, (e) => {
+const admins = parseAdmins(process.env.ADMIN_EMAILS);
+createApp({ db, publicUrl, oidc, admins, net: createNet({ proxy }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) }).listen(port, host, (e) => {
   if (e) throw e;
   console.log(`SiteGuard: ${publicUrl} (ログイン: ${oidc ? 'VOCALINK ACCOUNT' : 'パスワード'})`);
+  console.log(`管理者: ${adminStatus(db, admins, oidc)}`);
 });

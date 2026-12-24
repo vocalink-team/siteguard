@@ -13,7 +13,7 @@ import { once } from 'node:events';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createOidc, verifyIdToken } from '../src/oidc.js';
-import { parseAdmins } from '../src/plans.js';
+import { parseAdmins, adminStatus } from '../src/plans.js';
 import { hashPassword, createSession } from '../src/auth.js';
 
 const listen = async (s) => { s.listen(0, '127.0.0.1'); await once(s, 'listening'); return s.address().port; };
@@ -147,4 +147,12 @@ test('メールアドレスを確認できないログインでは、管理者�
   srv.on('request', createApp({ db, publicUrl: base, admins: parseAdmins('boss@vocalink.dev') }));
   db.prepare("INSERT INTO users (id,email,password,created_at) VALUES (1,'boss@vocalink.dev','x',1)").run();
   assert.equal((await fetch(`${base}/admin`, { headers: { cookie: `sg=${createSession(db, 1)}` } })).status, 404);
+});
+test('管理者の設定の書き方の違いを吸収し、間違いをログで説明する', () => {
+  for (const x of ['A@vocalink.dev', '「a@vocalink.dev」', '<a@vocalink.dev>', 'ａ＠vocalink.dev', ' a@vocalink.dev、b@vocalink.dev']) assert.ok(parseAdmins(x).has('a@vocalink.dev'), x);
+  assert.equal(parseAdmins('').size, 0); assert.equal(parseAdmins(undefined).size, 0);
+  const db = openDb(':memory:'), a = parseAdmins('a@vocalink.dev');
+  assert.match(adminStatus(db, new Set(), {}), /設定されていない/); assert.match(adminStatus(db, a, null), /連携が設定/); assert.match(adminStatus(db, a, {}), /利用者がいません/);
+  db.prepare("INSERT INTO users (email,password,created_at,vocalink_id) VALUES ('a@vocalink.dev','',1,'v')").run();
+  assert.match(adminStatus(db, a, {}), /1人/); assert.doesNotMatch(adminStatus(db, a, {}), /@/);
 });
