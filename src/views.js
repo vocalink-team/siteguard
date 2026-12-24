@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { FILE_PATH, TXT_PREFIX } from './verify.js';
 import { EFFECTIVE, LEGAL } from './legal.js';
+import { INVITE_DAYS, INVITE_USES } from './invites.js';
 import { PLANS, SCHEDULES, planOf } from './plans.js';
 import { ACCOUNT_URL } from './oidc.js';
 
@@ -95,11 +96,22 @@ const stat = (label, value, note) => html`<div class="card"><p class="muted">${l
 const planPill = (u) => pill([planOf(u) === PLANS.free ? 'off' : 'ok', planOf(u).name]);
 export const admin = (user, { q, list, more, stats: s, failures, backup }) => layout('管理者画面', html`${head('Admin', '管理者画面')}
 <div class="stats">${stat('利用者', `${s.users}人`, `有料 ${s.paid}人、無料 ${s.users - s.paid}人`)}${stat('登録サイト', `${s.sites}件`, `所有確認済み ${s.verified}件`)}${stat('24時間の診断', `${s.scans}回`, `失敗 ${s.failed}回、実行中 ${s.active}件`)}${stat('サーバーのメモリ', mb(s.memory), `データ ${mb(s.disk)}、${when(s.since)} に起動`)}</div>
-<p class="note"><a href="/admin/backup">バックアップ</a>: ${backup ? `最後に取ったのは ${when(backup)}` : 'まだ取っていません'}</p>${!EFFECTIVE && html`<p>規約の下書き: <a href="/terms">利用規約</a>、<a href="/privacy">プライバシーポリシー</a>(管理者だけに表示)</p>`}<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
+<p><a class="button" href="/admin/invites">招待コードを作る</a></p><p class="note"><a href="/admin/backup">バックアップ</a>: ${backup ? `最後に取ったのは ${when(backup)}` : 'まだ取っていません'}</p>${!EFFECTIVE && html`<p>規約の下書き: <a href="/terms">利用規約</a>、<a href="/privacy">プライバシーポリシー</a>(管理者だけに表示)</p>`}<h2>利用者</h2><form method="get" action="/admin" class="inline"><label>利用者番号かメモで検索<input name="q" value="${q}" maxlength="100" autocapitalize="none" spellcheck="false"></label><button class="button ghost">検索する</button></form>
 ${list.length ? html`<ul class="rows users">${list.map((u) => html`<li><div class="grow"><a class="host" href="/admin/users/${u.id}">${u.memo || userName(u)}</a><span class="muted host">${u.memo && html`${userName(u)}<br>`}${u.id === user.id && 'あなた、'}サイト${u.sites}件、${when(u.created_at)} 登録</span></div>${u.suspended === 1 && pill(['warn', '停止中'])}${planPill(u)}</li>`)}</ul>` : html`<p class="empty">一致する利用者はいません。</p>`}
 ${more && html`<p class="muted">新しい順に200人まで表示しています。ほかの利用者は検索してください。</p>`}
 <h2>最近の診断の失敗</h2>${failures.length ? html`<ul class="rows">${failures.map((f) => html`<li><div class="grow"><a class="host" href="/admin/users/${f.user_id}">${f.host}</a><span class="muted">${when(f.created_at)} ${f.error}</span></div></li>`)}</ul>` : html`<p class="empty">失敗した診断はありません。</p>`}`, user);
 
+export const adminInvites = (user, { list, shared, open, code, error }) => layout('招待コード', html`<p class="crumb"><a href="/admin">← 管理者画面</a></p>${head('Admin', '招待コード')}${alert(error)}
+${open && html`<p class="note">今は、招待コードがなくても誰でも登録できる設定です。</p>`}
+${code && html`<div class="panel"><h2>コードを作りました</h2><p><code class="invite">${code}</code></p><p><strong>この画面を閉じると、もう表示できません。</strong>今のうちにコピーして、相手に直接伝えてください。</p></div>`}
+<div class="panel"><h2>新しく作る</h2><form method="post" action="/admin/invites" class="stack">
+<label>使える人数<select name="uses">${INVITE_USES.map((n) => html`<option value="${n}">${n}人</option>`)}</select></label>
+<label>期限<select name="days">${INVITE_DAYS.map((n) => (n === 30 ? html`<option value="${n}" selected>${n}日</option>` : html`<option value="${n}">${n}日</option>`))}</select></label>
+<label>メモ(任意)<small>どこに送ったかの目印。相手の氏名や連絡先は書かないでください</small><input name="memo" maxlength="100" autocomplete="off"></label>
+<button class="button">コードを作る</button></form></div>
+<h2>作ったコード</h2>${list.length ? html`<ul class="rows">${list.map((i) => html`<li><div class="grow"><span class="host">${i.memo || 'メモなし'}</span><span class="muted">末尾 ${i.hint}、${i.used}/${i.max_uses}人が使用、${when(i.expires_at)} まで</span></div>${i.state ? pill(['muted', i.state]) : html`${pill(['ok', '使えます'])}<form method="post" action="/admin/invites/${i.id}/stop"><button class="button ghost">止める</button></form>`}</li>`)}</ul>` : html`<p class="empty">まだ作っていません。</p>`}
+<p class="muted">コードを止めても、すでに登録した人はそのまま使えます。期限から90日が過ぎたコードは、一覧から自動で消えます。</p>
+${shared && html`<h2>共通の招待コード</h2><p><code>.env</code> の <code>INVITE_CODE</code> に書いたコードも使えます。人数や期限の制限はありません。やめるときは、<code>INVITE_CODE=</code> のあとを空にして再デプロイします。</p>`}`, user);
 export const adminBackup = (user, { error, last }) => layout('バックアップ', html`<p class="crumb"><a href="/admin">← 管理者画面</a></p>${head('Admin', 'バックアップ')}${alert(error)}
 <p>利用者、サイト、診断結果、設定のすべてを、暗号化した1つのファイルで保存します。${last ? `最後に取ったのは ${when(last)} です。` : 'まだ一度も取っていません。'}</p>
 <div class="panel"><form method="post" action="/admin/backup" class="stack"><label>ファイルを開くためのパスワード<small>半角の英数字と「-」「_」で16文字以上</small><input type="password" name="password" required minlength="16" maxlength="100" autocomplete="new-password"></label>

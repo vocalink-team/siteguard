@@ -25,7 +25,7 @@ const newKey = (kid) => { const k = crypto.generateKeyPairSync('ec', { namedCurv
 const e64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const sign = (k, claims, alg = 'ES256') => { const b = `${e64({ alg, kid: k.kid })}.${e64(claims)}`; return `${b}.${crypto.sign('sha256', Buffer.from(b), { key: k.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`; };
 
-async function setup(t, { inviteCode = 'himitsu', db = openDb(':memory:'), viaProxy = false, admins } = {}) {
+async function setup(t, { inviteCode = 'himitsu', open, db = openDb(':memory:'), viaProxy = false, admins } = {}) {
   const idp = { key: newKey('k1'), user: { sub: 'u1', email: 'A@vocalink.dev', email_verified: true }, extra: {}, codes: new Map(), connects: [] };
   const issuerServer = https.createServer(cert, (q, r) => {
     const send = (c, o) => { r.writeHead(c, { 'content-type': 'application/json' }); r.end(JSON.stringify(o)); };
@@ -41,7 +41,7 @@ async function setup(t, { inviteCode = 'himitsu', db = openDb(':memory:'), viaPr
   const proxy = http.createServer(); proxy.on('connect', (q, s) => { idp.connects.push(q.url); const [h, p] = q.url.split(':'); const u = net.connect(p, h, () => { s.write('HTTP/1.1 200 OK\r\n\r\n'); s.pipe(u).pipe(s); }); u.on('error', () => s.destroy()); s.on('error', () => u.destroy()); });
   const pp = await listen(proxy), srv = http.createServer(), base = `http://127.0.0.1:${await listen(srv)}`;
   const oidc = createOidc({ clientId: 'cid', clientSecret: 'sec', issuer, redirectUri: `${base}/auth/callback`, ca: cert.cert, proxy: viaProxy ? `http://127.0.0.1:${pp}` : null });
-  srv.on('request', createApp({ db, publicUrl: base, oidc, inviteCode, admins }));
+  srv.on('request', createApp({ db, publicUrl: base, oidc, inviteCode, open, admins }));
   t.after(() => { for (const s of [srv, issuerServer, proxy]) { s.closeAllConnections(); s.close(); } });
   const client = () => {
     const jar = new Map();
@@ -194,4 +194,34 @@ test('規約の下書きは管理者だけに見える', async (t) => {
     if (EFFECTIVE) { assert.equal((await s.client()(p)).status, 200); assert.doesNotMatch(r.text, /要確認|下書き/, '未確認の箇所を残したまま公開しない'); }
     else { assert.match(r.text, /下書き/); assert.equal((await c(p)).status, 404); assert.equal((await s.client()(p)).status, 404); }
   }
+});
+
+test('管理者が作った招待コードで、決めた人数だけ登録できる', async (t) => {
+  const s = await setup(t, { admins: parseList('boss') }), boss = s.client();
+  s.idp.user = { sub: 'boss' }; await boss.register();
+  const make = async (o = {}) => /SG-[2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4}/.exec((await boss('/admin/invites', { uses: '1', days: '7', memo: '<b>友人</b>', ...o })).text)[0];
+  const start = async (sub, invite) => { const c = s.client(), r = await c('/register', { invite, agree: 'yes' }); return { status: r.status, finish: () => { s.idp.user = { sub }; return c(c.approve(r.refresh.slice(7))); } }; };
+  const users = () => s.db.prepare('SELECT COUNT(*) n FROM users').get().n;
+  const code = await make();
+  assert.ok(!JSON.stringify(s.db.prepare('SELECT * FROM invites').all()).includes(code), 'コードそのものは保存しない');
+  const list = (await boss('/admin/invites')).text; assert.ok(!list.includes(code)); assert.match(list, /&lt;b&gt;|&#60;b&#62;/); assert.doesNotMatch(list, /<b>友人/);
+  // 1人用のコードで2人が同時に手続きを始めても、登録できるのは1人だけ。小文字や全角でも通る
+  const a = await start('m1', code.toLowerCase().replaceAll('-', ' ')), b = await start('m2', code.replace('SG', 'ＳＧ'));
+  assert.equal((await a.finish()).loc, '/sites'); const late = await b.finish(); assert.equal(late.status, 403); assert.match(late.text, /すでに使われています/); assert.equal(users(), 2);
+  assert.equal((await start('m2', code)).status, 403);
+  // 登録済みの人が使っても減らない
+  const three = await make({ uses: '3' }); assert.equal((await (await start('m1', three)).finish()).loc, '/sites'); assert.equal(s.db.prepare('SELECT used FROM invites ORDER BY id DESC').get().used, 0);
+  // 手続きの途中で止めたコードや、期限切れのコードでは登録できない
+  const d = await start('m3', three), id = s.db.prepare('SELECT MAX(id) id FROM invites').get().id;
+  await boss(`/admin/invites/${id}/stop`, { x: 1 }); assert.equal((await d.finish()).status, 403);
+  const old = await make(); s.db.exec('UPDATE invites SET expires_at = 1'); assert.equal((await start('m3', old)).status, 403); assert.equal(users(), 2);
+  for (const o of [{ uses: '2' }, { uses: '-1' }, { days: '9999' }, { days: '' }]) assert.equal((await boss('/admin/invites', { uses: '1', days: '7', ...o })).status, 400);
+  // 管理者以外には使えない
+  s.idp.user = { sub: 'm1' }; const m = s.client(); await m.login();
+  assert.equal((await m('/admin/invites')).status, 404); assert.equal((await m('/admin/invites', { uses: '1', days: '7' })).status, 404); assert.equal((await m('/admin/invites/1/stop', { x: 1 })).status, 404);
+});
+test('共通の招待コードがなくても、誰でも登録できる状態にはならない', async (t) => {
+  const s = await setup(t, { inviteCode: '', open: false }), c = s.client();
+  assert.match((await c('/register')).text, /name="invite"/);
+  for (const x of [{}, { invite: '' }, { invite: 'x' }]) assert.equal((await c('/register', { agree: 'yes', ...x })).status, 403);
 });

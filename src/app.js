@@ -5,6 +5,7 @@ import { createNet, normalizeHost } from './net.js';
 import { verifyOwnership } from './verify.js';
 import { scan } from './scanner/index.js';
 import { hashPassword, verifyPassword, createSession, sessionUser, endSession, sha256, randomToken, Limiter } from './auth.js';
+import { createInvite, findInvite, listInvites, registerWith, stopInvite, INVITE_DAYS, INVITE_USES, INVITE_MAX } from './invites.js';
 import { createBackup, validPassword } from './backup.js';
 import { parseWebhook, describeChange } from './discord.js';
 import { EFFECTIVE } from './legal.js';
@@ -17,7 +18,7 @@ export const LIMITS = { eventsPerSite: 5000, concurrency: 3 };
 export const GUARD_DEFAULTS = { mode: 'monitor', rateLimit: 300, loginLimit: 10, loginPaths: ['/login', '/signin', '/wp-login.php'], blockedIps: [] };
 const RULES = ['sqli', 'xss', 'traversal', 'command', 'jndi', 'probe', 'scanner', 'rate', 'login', 'blocklist', 'ban'];
 
-export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', oidc = null, admins = new Set(), notify = async () => ({ ok: false }) }) {
+export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = createNet(), normalize = normalizeHost, guard = false, inviteCode = '', open = !inviteCode, oidc = null, admins = new Set(), notify = async () => ({ ok: false }) }) {
   const app = express(), secure = publicUrl.startsWith('https:'), origin = new URL(publicUrl).origin;
   const COOKIE = secure ? '__Host-sg' : 'sg';
   app.disable('x-powered-by');
@@ -83,17 +84,24 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
 
   app.get('/', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.landing(guard))));
   const loginIp = new Limiter(30, 15 * 60e3), loginAccount = new Limiter(10, 15 * 60e3), registerIp = new Limiter(10, 3600e3);
-  const inviteOk = (req) => !inviteCode || sha256(field(req, 'invite').trim()) === sha256(inviteCode);
+  // 招待コードは、.envの共通のコードか、管理者画面で作ったコード。falseなら使えない。idは管理者が作ったコードの番号
+  const checkInvite = (req) => {
+    const code = field(req, 'invite').trim();
+    if (open || (inviteCode && sha256(code) === sha256(inviteCode))) return { id: null };
+    const id = code ? findInvite(db, code) : null;
+    return id !== null && { id };
+  };
+  const BAD_INVITE = '招待コードが違うか、期限切れか、すでに使われています。招待した人に確認してください。';
   if (oidc) vocalinkLogin(); else passwordLogin();
 
   function vocalinkLogin() {
     const LOGIN = secure ? '__Host-sg-login' : 'sg-login', loginCookie = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
-    const page = (res, status, extra) => res.status(status).send(v.vocalinkForm({ invite: Boolean(inviteCode), ...extra }));
+    const page = (res, status, extra) => res.status(status).send(v.vocalinkForm({ invite: !open, ...extra }));
     // ログインを始めたブラウザーだけが完了できるよう、stateをCookieとも照合する
-    const begin = (res, mayRegister) => {
+    const begin = (res, invite) => {
       const state = randomToken(), nonce = randomToken(), verifier = randomToken();
       db.prepare('DELETE FROM logins WHERE expires_at < ?').run(Date.now());
-      db.prepare('INSERT INTO logins VALUES (?,?,?,?,?)').run(sha256(state), verifier, nonce, mayRegister ? 1 : 0, Date.now() + 15 * 60e3);
+      db.prepare('INSERT INTO logins (id, verifier, nonce, may_register, expires_at, invite_id) VALUES (?,?,?,?,?,?)').run(sha256(state), verifier, nonce, invite ? 1 : 0, Date.now() + 15 * 60e3, invite?.id ?? null);
       res.cookie(LOGIN, state, { ...loginCookie, maxAge: 15 * 60e3 });
       return oidc.authorizeUrl({ state, nonce, verifier });
     };
@@ -101,14 +109,15 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : page(res, 200, { kind: 'register' })));
     app.get('/auth/start', (req, res) => {
       if (!loginIp.take(req.ip)) return page(res, 429, { kind: 'login', error: '試行回数が多すぎます。15分ほど待ってからお試しください。' });
-      res.redirect(303, begin(res, false));
+      res.redirect(303, begin(res, null));
     });
     app.post('/register', (req, res) => {
       if (!registerIp.take(req.ip)) return page(res, 429, { kind: 'register', error: '登録の試行回数が多すぎます。1時間ほど待ってからお試しください。' });
-      if (!inviteOk(req)) return page(res, 403, { kind: 'register', error: '招待コードが違います。' });
+      const invite = checkInvite(req);
+      if (!invite) return page(res, 403, { kind: 'register', error: BAD_INVITE });
       if (field(req, 'agree') !== 'yes') return page(res, 400, { kind: 'register', error: '管理権限のあるサイトだけを登録することに同意してください。' });
       // フォーム送信からの外部転送はCSP(form-action)で止まるため、画面を1枚はさんで移動する
-      const url = begin(res, true);
+      const url = begin(res, invite);
       res.set('Refresh', `0; url=${url}`).send(v.goVocalink(url));
     });
     app.get('/auth/callback', async (req, res) => {
@@ -127,8 +136,10 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
       }
       let u = db.prepare('SELECT id, suspended FROM users WHERE vocalink_id = ?').get(c.sub);
       if (!u) {
-        if (!l.may_register) return fail(403, inviteCode ? 'はじめて使う方は、招待コードを入力して登録してください。' : 'はじめて使う方は、内容を確認して登録してください。', 'register');
-        u = { id: Number(db.prepare("INSERT INTO users (email, password, created_at, vocalink_id) VALUES (?,'',?,?)").run(loginName(c.sub), Date.now(), c.sub).lastInsertRowid) };
+        if (!l.may_register) return fail(403, !open ? 'はじめて使う方は、招待コードを入力して登録してください。' : 'はじめて使う方は、内容を確認して登録してください。', 'register');
+        // ログインの途中でコードが使い切られたり、止められたりした場合は登録しない
+        u = registerWith(db, l.invite_id, () => Number(db.prepare("INSERT INTO users (email, password, created_at, vocalink_id) VALUES (?,'',?,?)").run(loginName(c.sub), Date.now(), c.sub).lastInsertRowid));
+        if (u.error) return fail(403, BAD_INVITE, 'register');
       }
       if (u.suspended) return fail(403, 'このアカウントは利用を停止されています。心当たりがない場合は、公式サイトのお問い合わせからご連絡ください。');
       endSession(db, req.token);
@@ -139,7 +150,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   // VOCALINK ACCOUNTとの連携を設定していない場合(開発時など)だけ使う
   function passwordLogin() {
   app.get('/login', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('login'))));
-  app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('register', { invite: Boolean(inviteCode) }))));
+  app.get('/register', (req, res) => (req.user ? res.redirect('/sites') : res.send(v.authForm('register', { invite: !open }))));
   app.post('/login', async (req, res) => {
     const email = field(req, 'email').trim().toLowerCase(), pw = field(req, 'password').slice(0, 200);
     if (!loginIp.take(req.ip) || !loginAccount.take(`${req.ip}|${email}`)) return res.status(429).send(v.authForm('login', { email, error: '試行回数が多すぎます。15分ほど待ってからお試しください。' }));
@@ -149,16 +160,18 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   });
   app.post('/register', async (req, res) => {
     const email = field(req, 'email').trim().toLowerCase(), pw = field(req, 'password');
-    const fail = (c, error) => res.status(c).send(v.authForm('register', { email, error, invite: Boolean(inviteCode) }));
+    const fail = (c, error) => res.status(c).send(v.authForm('register', { email, error, invite: !open }));
     if (!registerIp.take(req.ip)) return fail(429, '登録の試行回数が多すぎます。1時間ほど待ってからお試しください。');
-    if (!inviteOk(req)) return fail(403, '招待コードが違います。');
+    const invite = checkInvite(req);
+    if (!invite) return fail(403, BAD_INVITE);
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, 'メールアドレスの形式を確認してください。');
     if (pw.length < 12 || pw.length > 200) return fail(400, 'パスワードは12文字以上200文字以内にしてください。');
     if (field(req, 'agree') !== 'yes') return fail(400, '管理権限のあるサイトだけを登録することに同意してください。');
     const hash = await hashPassword(pw);
-    const r = db.prepare('INSERT OR IGNORE INTO users (email, password, created_at) VALUES (?,?,?)').run(email, hash, Date.now());
-    if (!r.changes) return fail(409, 'このメールアドレスでは登録できません。登録済みの場合はログインしてください。');
-    setCookie(res, createSession(db, Number(r.lastInsertRowid))); res.redirect(303, '/sites');
+    const r = registerWith(db, invite.id, () => { const x = db.prepare('INSERT OR IGNORE INTO users (email, password, created_at) VALUES (?,?,?)').run(email, hash, Date.now()); return x.changes ? Number(x.lastInsertRowid) : null; });
+    if (r.error === 'invite') return fail(403, BAD_INVITE);
+    if (r.error) return fail(409, 'このメールアドレスでは登録できません。登録済みの場合はログインしてください。');
+    setCookie(res, createSession(db, r.id)); res.redirect(303, '/sites');
   });
   }
   app.post('/logout', (req, res) => { endSession(db, req.token); res.clearCookie(COOKIE, { path: '/', secure, httpOnly: true, sameSite: 'lax' }); res.redirect(303, '/'); });
@@ -224,6 +237,16 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
   });
   const lastBackup = () => Number(db.prepare("SELECT value FROM meta WHERE key = 'backup_at'").get()?.value ?? 0);
   app.get('/admin/backup', (req, res) => res.send(v.adminBackup(req.user, { last: lastBackup() })));
+  const invitePage = (req, extra) => v.adminInvites(req.user, { list: listInvites(db), shared: Boolean(inviteCode), open, ...extra });
+  app.get('/admin/invites', (req, res) => res.send(invitePage(req)));
+  app.post('/admin/invites', (req, res) => {
+    const uses = Number(field(req, 'uses')), days = Number(field(req, 'days'));
+    if (!INVITE_USES.includes(uses) || !INVITE_DAYS.includes(days)) return res.status(400).send(invitePage(req, { error: '使える人数と期限を選んでください。' }));
+    const code = createInvite(db, { uses, days, memo: field(req, 'memo').trim().slice(0, 100) });
+    if (!code) return res.status(400).send(invitePage(req, { error: `使えるコードは${INVITE_MAX}個までです。使わないコードを止めてください。` }));
+    res.send(invitePage(req, { code })); // コードを見せるのはこの1回だけ
+  });
+  app.post('/admin/invites/:invite/stop', (req, res) => { if (/^\d{1,12}$/.test(req.params.invite)) stopInvite(db, Number(req.params.invite)); res.redirect(303, '/admin/invites'); });
   app.get('/admin', (req, res) => {
     const n = (sql, ...a) => db.prepare(`SELECT COUNT(*) n FROM ${sql}`).get(...a).n, day = Date.now() - 864e5;
     const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().slice(0, 100);

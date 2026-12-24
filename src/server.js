@@ -14,9 +14,9 @@ if (process.env.NODE_ENV === 'production' && !publicUrl.startsWith('https:')) {
   console.error('本番環境では、PUBLIC_URLにhttps://で始まるURLを設定してください。'); process.exit(1);
 }
 const inviteCode = process.env.INVITE_CODE?.trim() ?? '';
-if (process.env.NODE_ENV === 'production' && !inviteCode && process.env.OPEN_REGISTRATION !== 'yes') {
-  console.error('INVITE_CODEを設定してください。誰でも登録できるようにする場合だけ、OPEN_REGISTRATION=yesを設定します。'); process.exit(1);
-}
+// 本番では、OPEN_REGISTRATION=yesを設定しない限り、招待コードなしで登録できるようにはしない
+const open = !inviteCode && (process.env.OPEN_REGISTRATION === 'yes' || process.env.NODE_ENV !== 'production');
+if (!inviteCode && !open) console.log('INVITE_CODEは未設定です。管理者画面で作った招待コードだけで登録できます');
 const dbPath = process.env.DB_PATH ?? 'data/siteguard.db';
 fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
 try {
@@ -42,7 +42,7 @@ if (oidc) {
 // 契約しているサーバーの制限(1分に約60件)を超えないようにする。ログインや通知の分を残して40件
 const perMinute = Number(process.env.OUTBOUND_PER_MINUTE?.trim() || 40);
 if (!Number.isInteger(perMinute) || perMinute < 0) { console.error('OUTBOUND_PER_MINUTEは0以上の整数で設定してください。'); process.exit(1); }
-const app = createApp({ db, publicUrl, notify: createDiscord({ proxy }), oidc, admins, net: createNet({ proxy, perMinute }), inviteCode, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) });
+const app = createApp({ db, publicUrl, notify: createDiscord({ proxy }), oidc, admins, net: createNet({ proxy, perMinute }), inviteCode, open, guard: process.env.GUARD_ENABLED === 'yes', trustProxy: Number(process.env.TRUST_PROXY ?? 0) });
 setInterval(() => { try { app.locals.runDue(); } catch (e) { console.error('定期診断:', e); } }, 60e3).unref();
 app.listen(port, host, (e) => {
   if (e) throw e;

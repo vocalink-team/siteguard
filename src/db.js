@@ -30,10 +30,14 @@ export function openDb(path) {
   ]) if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   db.exec('PRAGMA secure_delete = ON'); // 消したデータをファイルの空き領域に残さない
   db.exec(`
+    CREATE TABLE IF NOT EXISTS invites (
+      id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, memo TEXT NOT NULL DEFAULT '', max_uses INTEGER NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS users_vocalink ON users (vocalink_id);
     CREATE TABLE IF NOT EXISTS logins (id TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce TEXT NOT NULL, may_register INTEGER NOT NULL, expires_at INTEGER NOT NULL);
   `);
+  if (!db.prepare('PRAGMA table_info(logins)').all().some((c) => c.name === 'invite_id')) db.exec('ALTER TABLE logins ADD COLUMN invite_id INTEGER');
   db.prepare("UPDATE scans SET status='failed', error='サーバーの再起動により中断しました', finished_at=? WHERE status IN ('queued','running')").run(Date.now());
   return db;
 }
@@ -57,5 +61,6 @@ export function cleanup(db, now = Date.now()) {
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
   db.prepare('DELETE FROM logins WHERE expires_at < ?').run(now);
   db.prepare('DELETE FROM events WHERE at < ?').run(now - 30 * 864e5);
+  db.prepare('DELETE FROM invites WHERE expires_at < ?').run(now - 90 * 864e5);
   db.prepare('DELETE FROM scan_usage WHERE at < ?').run(now - 864e5);
 }
