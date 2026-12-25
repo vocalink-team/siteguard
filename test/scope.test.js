@@ -51,6 +51,21 @@ test('所有確認ができていないサイトには、転送されても接�
   assert.ok((await visit(t, { site: A, to: W, file: [A], registered: [[1, W]] })).ids.includes('external'));
 });
 
+test('同じサイトの所有確認を繰り返せず、確認では転送を追わない', async (t) => {
+  const hits = [], web = await listen(t, (q, r) => { hits.push(q.headers.host + q.url); r.writeHead(302, { location: 'http://localhost/secret' }); r.end(); });
+  const db = openDb(':memory:'), srv = http.createServer(), port = await new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok(srv.address().port))), base = `http://127.0.0.1:${port}`;
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  srv.on('request', createApp({ db, publicUrl: base, net: createNet({ allowPrivate: true, resolve: async () => ['127.0.0.1'], resolveTxt: async () => { throw Object.assign(new Error(), { code: 'ENODATA' }); }, ports: { http: web, https: 1 }, timeout: 3000 }) }));
+  const add = (id, user) => db.prepare("INSERT INTO sites (id,user_id,host,token,created_at) VALUES (?,?,'siteguard.dev','tok',1)").run(id, user);
+  for (const u of [1, 2, 3]) { db.prepare("INSERT INTO users (id,email,password,created_at) VALUES (?,?,'',1)").run(u, `u${u}`); add(u, u); }
+  const go = async (user, site) => (await fetch(`${base}/sites/${site}/verify`, { redirect: 'manual', method: 'POST', headers: { cookie: `sg=${createSession(db, user)}`, origin: base }, body: new URLSearchParams({ x: 1 }) })).status;
+  for (let i = 0; i < 5; i++) assert.equal(await go(1, 1), 400);
+  assert.equal(await go(1, 1), 429); db.exec('DELETE FROM sites WHERE id = 1'); add(9, 1); assert.equal(await go(1, 9), 429, '登録し直しても回数は戻らない');
+  for (let i = 0; i < 5; i++) assert.equal(await go(2, 2), 400, 'ほかの利用者の確認は妨げない');
+  assert.equal(await go(3, 3), 429, '全員の合計でも抑える');
+  assert.equal(hits.length, 10); assert.deepEqual([...new Set(hits)], ['siteguard.dev/.well-known/siteguard-verify.txt'], '確認用ファイル以外にはアクセスしない');
+});
+
 test('どの1分間でも、新しい接続の数が上限を超えない', async (t) => {
   const at = [], port = await listen(t, (q, r) => { at.push(performance.now()); r.end('ok'); });
   const net = createNet({ allowPrivate: true, resolve: async () => ['127.0.0.1'], ports: { http: port, https: 1 }, perMinute: 4, windowMs: 300 });

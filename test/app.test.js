@@ -125,6 +125,14 @@ test('HTTPSサイトの証明書、暗号化方式、ヘッダー、CORSを調�
   const weak = await ids({ minVersion: 'TLSv1', ciphers: 'DEFAULT@SECLEVEL=0' }, (q, r) => { r.setHeader('content-type', 'text/html'); if (q.headers.origin) { r.setHeader('access-control-allow-origin', q.headers.origin); r.setHeader('access-control-allow-credentials', 'true'); } r.end('<script src="http://cdn.dev/jquery-3.4.1.min.js"></script><script src="https://unpkg.com/x"></script><form action="http://a.dev/">'); });
   for (const id of ['cert-invalid', 'cert-expiring', 'old-tls', 'hsts', 'csp', 'frame', 'nosniff', 'cors', 'mixed', 'sri', 'http-form', 'lib-jQuery', 'spf', 'dmarc']) assert.ok(weak.includes(id), id);
   assert.ok(!weak.includes('no-redirect') && !weak.includes('no-https'));
+  // 同じサーバーにあるサイトだけ、証明書と転送を「判定できない」とする。別のサーバーなら今までどおり問題として出す
+  for (const [ip, same] of [['127.0.0.1', true], ['127.0.0.2', false]]) {
+    const web = https.createServer({ ...cert }, (q, r) => r.end('ok')), plain = http.createServer((q, r) => r.end('ok')), ports = { https: await listen(web), http: await listen(plain) }; stop(t, web, plain);
+    const n = createNet({ allowPrivate: true, resolve: async (h) => [h === 'me.siteguard.dev' ? ip : '127.0.0.1'], resolveTxt: noTxt, ports, timeout: 3000 });
+    const r = (await scan(n, HOST, { selfHost: 'me.siteguard.dev' })).findings.map((f) => f.id);
+    assert.equal(r.includes('same-server'), same); for (const id of ['cert-invalid', 'cert-expiring', 'no-redirect']) assert.equal(r.includes(id), !same, id);
+    assert.ok(r.includes('hsts') && r.includes('csp'), 'ほかの検査は続ける');
+  }
   const good = await ids({ minVersion: 'TLSv1.2' }, (q, r) => {
     r.writeHead(q.url === '/' ? 200 : 404, { 'content-type': 'text/html', 'strict-transport-security': 'max-age=31536000', 'content-security-policy': "default-src 'self'; frame-ancestors 'none'", 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'set-cookie': 'sid=1; Secure; HttpOnly; SameSite=Lax' }); r.end('ok');
   }, async (n) => (n.startsWith('_dmarc') ? [['v=DMARC1; p=reject']] : [['v=spf1 -all']]));

@@ -14,8 +14,9 @@ const TEST_ORIGIN = 'https://siteguard-origin-check.invalid';
 /** 自社の防御プログラムに診断を遮断されないための署名。キーのハッシュを鍵に使う */
 export const scanSignature = (keyHash, host, now = Date.now()) => `${now}.${crypto.createHmac('sha256', keyHash).update(`${now}.${host}`).digest('hex')}`;
 
+/** selfHost: SiteGuard自身のホスト名。同じサーバーにあるサイトを見分けるために使う */
 /** mayVisit: www有無だけが違うホストへの転送を追ってよいか(所有確認が済んでいるか)を答える関数 */
-export async function scan(net, host, { guardKeyHash, mayVisit = async () => false } = {}) {
+export async function scan(net, host, { guardKeyHash, mayVisit = async () => false, selfHost = '' } = {}) {
   const findings = [];
   const headersFor = (h) => (h === host && guardKeyHash ? { 'x-siteguard-scan': scanSignature(guardKeyHash, host) } : {});
   const get = (url, extra = {}, maxBytes) => net.request(url, { headers: { ...headersFor(new URL(url).hostname), ...extra }, ...(maxBytes ? { maxBytes } : {}) });
@@ -49,6 +50,17 @@ export async function scan(net, host, { guardKeyHash, mayVisit = async () => fal
     if (t) findings.push(...checkTls(t));
     const [old] = await attempt(net.tlsProbe(host, { minVersion: 'TLSv1', maxVersion: 'TLSv1.1', ciphers: 'DEFAULT@SECLEVEL=0' }));
     if (old) findings.push(f('old-tls', 'medium', `古い暗号化方式(${old.protocol})が有効`, 'TLS 1.0と1.1は安全性の問題から廃止されています。', 'サーバーの設定でTLS 1.2と1.3だけを許可します。'));
+  }
+
+  // 同じサーバーにあるサイトは、中からつなぐと外とは別の受け口に届き、本物と違う証明書が返る。
+  // 正しい証明書が見えなかったときだけ、通信経路に関する判定をやめて、判定できなかったことを伝える
+  if (findings.some((x) => ['cert-invalid', 'cert-expired'].includes(x.id)) && selfHost) {
+    const [[mine], [theirs]] = await Promise.all([attempt(net.pin(selfHost)), attempt(net.pin(host))]);
+    if (mine && mine === theirs) {
+      const unsure = ['cert-invalid', 'cert-expired', 'cert-expiring', 'old-tls', 'no-redirect'];
+      findings.splice(0, findings.length, ...findings.filter((x) => !unsure.includes(x.id)),
+        f('same-server', 'info', '証明書とHTTPSへの転送は判定できない', 'このサイトはSiteGuardと同じサーバーで動いています。サーバーの中からは、外から見える証明書や転送の設定を調べられません。点数にも含めていません。', 'スマートフォンなど外部のブラウザーでサイトを開き、証明書の警告が出ないことと、http:// で開いてもhttps:// に変わることを確認してください。'));
+    }
   }
 
   const main = secure ?? plain;

@@ -346,9 +346,10 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
     res.redirect(303, `/sites/${req.site.id}`);
   });
 
-  const verifyLimit = new Limiter(20, 10 * 60e3);
+  // 確認前のサイトに何度もアクセスしないよう、同じサイトの確認は利用者ごとに5回、全員の合計でも10回までにする
+  const verifyLimit = new Limiter(20, 10 * 60e3), verifySite = new Limiter(5, 10 * 60e3), verifyHost = new Limiter(10, 10 * 60e3);
   app.post('/sites/:site/verify', async (req, res) => {
-    if (!verifyLimit.take(req.user.id)) return res.status(429).send(sitePage(req, '確認の回数が多すぎます。10分ほど待ってからお試しください。'));
+    if (!verifyLimit.take(req.user.id) || !verifySite.take(`${req.user.id}|${req.site.host}`) || !verifyHost.take(req.site.host)) return res.status(429).send(sitePage(req, '確認の回数が多すぎます。10分ほど待ってからお試しください。'));
     if (!(await verifyOwnership(outbound, req.site.host, req.site.token))) return res.status(400).send(sitePage(req, '確認用の文字列が見つかりませんでした。DNSの場合は、反映まで時間がかかることがあります。'));
     db.prepare('UPDATE sites SET verified_at = ? WHERE id = ?').run(Date.now(), req.site.id);
     res.redirect(303, `/sites/${req.site.id}`);
@@ -374,7 +375,7 @@ export function createApp({ db, publicUrl, trustProxy = 0, net: outbound = creat
         throw new Error('所有確認用の文字列が見つからないため、診断を中止しました。所有確認をやり直してください。');
       }
       const r = await scan(outbound, site.host, {
-        guardKeyHash: site.guard_key_hash,
+        guardKeyHash: site.guard_key_hash, selfHost: new URL(origin).hostname,
         // DNSで確認したドメインは、そのwwwも同じ管理者とみなす。それ以外は、転送先も本人が登録して確認済みのときだけ追う
         mayVisit: async (h) => {
           if (how === 'dns' && h === `www.${site.host}`) return true;
